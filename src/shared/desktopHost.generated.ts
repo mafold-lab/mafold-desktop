@@ -131,6 +131,16 @@ export const HOST_CAPS = [
   // is signed in where the profile was; what such a tab opens comes back on
   // `on("open-profile-link")` and stays in the profile.
   "browser-profiles",
+  // `site-signin` — Sign in with Mafold in Mafold's browser (flag
+  // `browserSignIn`, client-shared/browserSignIn.ts): `setSiteSignIn` says
+  // which accounts the sites' tabs (`SITE_PARTITION`, and each imported
+  // profile's unless left out) are lent; their mafold.com pages are signed in
+  // with them before they run, so a site's "Sign in with Mafold" opens on the
+  // account chooser. Never incognito. Until the page has said anything the
+  // tabs are left as they are; `lend: null` takes back what was lent. An
+  // agent using a tab can't read or act in a mafold.com page that is lent
+  // (`SiteAgentError` `mafold`).
+  "site-signin",
   // `chat-windows` — a conversation in a window of its own: `openChatWindow`
   // opens one (or brings it up). Such a window is the web app again with
   // `soloChat` set and only the caps of `CHAT_WINDOW_CAPS`; `closeChatWindow`
@@ -307,8 +317,9 @@ export type SiteAgentActResult = { ok: true } | { ok: false; error: SiteAgentErr
 
 /** `ended`: no such grant (any more). `password`: the keyboard is in a password
  *  field. `refused`: the shell's rules for the tab said no (`goto`). `failed`:
- *  the site didn't take it (its page went, …). */
-export type SiteAgentError = "ended" | "password" | "refused" | "failed";
+ *  the site didn't take it (its page went, …). `mafold`: the tab is on a
+ *  mafold.com page signed in with the person's own account (`site-signin`). */
+export type SiteAgentError = "ended" | "password" | "refused" | "failed" | "mafold";
 
 /** `site-agent` events: the person did something in a granted tab (`input`;
  *  the agent's own input doesn't count), or a grant ended (`ended`: the tab
@@ -371,6 +382,16 @@ export type BrowserImportResult =
   | { ok: false; error: BrowserError; detail?: string };
 
 export type BrowserSitesResult = { ok: true; sites: BrowserSite[] } | { ok: false; error: BrowserError; detail?: string };
+
+/** What the sites' tabs are lent (`site-signin`): client-shared
+ *  browserSignIn.ts's `Lend`, and the imported profiles left out. */
+export interface SiteSignIn {
+  lend: {
+    session: { userId: string; username: string; token: string } | null;
+    accounts: { token: string; username: string; userId: string; display_name?: string; avatar?: unknown; kind?: "human" | "bot" }[];
+  } | null;
+  skipProfiles: string[];
+}
 
 /** The session a profile's logins live in: one per profile, on disk, never
  *  the sites' own (`SITE_PARTITION`) nor another profile's. */
@@ -516,6 +537,33 @@ export type DaemonActionError =
   | "foreign"
   | "cancelled"
   | "failed";
+
+/**
+ * How a page words a {@link DaemonActionError}: the language-pack key, never
+ * what a command printed. Anything else (an older shell's prose, a code from a
+ * newer one) reads as the generic failure. One map for every page that starts
+ * the bots here — Settings ▸ Connections ▸ This computer, and the agent cards'
+ * Connect a computer (client-shared/newAgentPanel.tsx).
+ */
+export function daemonErrorKey(code: string): string {
+  switch (code) {
+    case "unverified":
+      return "desktop.action.unverified";
+    case "timeout":
+      return "desktop.action.error.timeout";
+    case "cli_missing":
+      return "desktop.action.error.cliMissing";
+    case "unsupported":
+      return "desktop.action.error.unsupported";
+    // Another window is already starting or stopping it.
+    case "busy":
+      return "desktop.action.pending";
+    case "foreign":
+      return "thisComputer.foreign";
+    default:
+      return "desktop.action.error.failed";
+  }
+}
 
 /**
  * A runtime login's state (mafold-types `SeatHealth`): `ok` · `exhausted` ·
@@ -967,6 +1015,9 @@ export interface MafoldHost {
    *  `tab` is the site's `<webview>` (`getWebContentsId()`). False: not one of
    *  the page's site tabs, or it is gone. */
   freezeSite?(tab: number, frozen: boolean): Promise<boolean>;
+  /** `site-signin` only — check the cap; an older shell has no such method.
+   *  Said on every load and every change; the last word holds. */
+  setSiteSignIn?(s: SiteSignIn): void;
   /** `browser-profiles` only — check the cap; an older shell has no such object. */
   browsers?: {
     /** Every Chrome and Safari profile on this computer, imported or not. */
@@ -1148,6 +1199,9 @@ export const IPC = {
   browsersImport: "mafold-host:browsers-import",
   browsersForget: "mafold-host:browsers-forget",
   browsersFullDiskAccess: "mafold-host:browsers-full-disk-access",
+  setSiteSignIn: "mafold-host:set-site-signin",
+  /** A site's main frame, from the sites' own preload (sync): what to lend it. */
+  siteSignInTake: "mafold-host:site-signin-take",
   openChatWindow: "mafold-host:open-chat-window",
   closeChatWindow: "mafold-host:close-chat-window",
   returnChatWindow: "mafold-host:return-chat-window",

@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SHARED = [
   ["../client-shared/desktopHost.ts", "src/shared/desktopHost.generated.ts"],
+  // What a tab's mafold.com pages are lent: the sites' preload (src/preload/site.ts).
+  ["../client-shared/browserSignIn.ts", "src/shared/browserSignIn.generated.ts"],
   // How a number reads — the tray's unread count, like every other surface.
   ["../client-shared/units.ts", "src/shared/units.generated.ts"],
   // The colour the app stands on — the window's background and the offline

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { isHostCommand, readAppearance, readAuthorizeUrl, readEventName, readLocale, readNotification, readUnread, readWindowAction, readWindowLayout, sameUnread, readSiteAct, readAgentName, readGrantId, readTabId, readAgentRef, readSiteFreeze, MAX_AGENT_TEXT, readProfileId, readImportSites, MAX_IMPORT_SITES, readPageRect } from "../src/main/validate";
+import { isHostCommand, readAppearance, readAuthorizeUrl, readEventName, readLocale, readNotification, readUnread, readWindowAction, readWindowLayout, sameUnread, readSiteAct, readAgentName, readGrantId, readTabId, readAgentRef, readSiteFreeze, MAX_AGENT_TEXT, readProfileId, readImportSites, MAX_IMPORT_SITES, readPageRect, readSiteSignIn, MAX_LENT_ACCOUNTS } from "../src/main/validate";
 
 const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
@@ -181,5 +181,42 @@ describe("browser-profiles", () => {
     expect(readImportSites(["a b.com"])).toBeNull();
     expect(readImportSites(["x".repeat(254)])).toBeNull();
     expect(readImportSites(Array.from({ length: MAX_IMPORT_SITES + 1 }, (_v, i) => `s${i}.com`))).toBeNull();
+  });
+});
+
+describe("readSiteSignIn", () => {
+  const a = { token: "mft_abcdefgh1234", username: "opsdu", userId: "u1", display_name: "Zhenchen", kind: "human", avatar: { id: "f1", w: 64 } };
+  const b = { token: "mft_zyxwvuts9876", username: "realopsdu", userId: "u2" };
+
+  it("keeps a lend whole, its session one of its accounts", () => {
+    const s = readSiteSignIn({ lend: { session: { userId: "u1", username: "opsdu", token: a.token }, accounts: [a, b] }, skipProfiles: ["chrome:Profile 1"] });
+    expect(s).toEqual({ lend: { session: { userId: "u1", username: "opsdu", token: a.token }, accounts: [a, b] }, skipProfiles: ["chrome:Profile 1"] });
+  });
+
+  it("takes null as taking back", () => {
+    expect(readSiteSignIn({ lend: null, skipProfiles: [] })).toEqual({ lend: null, skipProfiles: [] });
+  });
+
+  it("refuses a session that isn't one of the accounts, or carries another token", () => {
+    expect(readSiteSignIn({ lend: { session: { userId: "u9", username: "eve", token: a.token }, accounts: [a] }, skipProfiles: [] })).toBeNull();
+    expect(readSiteSignIn({ lend: { session: { userId: "u1", username: "opsdu", token: b.token }, accounts: [a] }, skipProfiles: [] })).toBeNull();
+  });
+
+  it("refuses the whole lend for one bad account, a repeat, or too many", () => {
+    expect(readSiteSignIn({ lend: { session: null, accounts: [a, { ...b, token: "<script>" }] }, skipProfiles: [] })).toBeNull();
+    expect(readSiteSignIn({ lend: { session: null, accounts: [a, { ...a, username: "OPSDU" }] }, skipProfiles: [] })).toBeNull();
+    const many = Array.from({ length: MAX_LENT_ACCOUNTS + 1 }, (_x, i) => ({ ...b, username: `u${i}` }));
+    expect(readSiteSignIn({ lend: { session: null, accounts: many }, skipProfiles: [] })).toBeNull();
+    expect(readSiteSignIn({ lend: { session: null, accounts: [] }, skipProfiles: [] })).toBeNull();
+  });
+
+  it("refuses a profile id browsers.list never makes", () => {
+    expect(readSiteSignIn({ lend: null, skipProfiles: ["../../etc"] })).toBeNull();
+    expect(readSiteSignIn({ lend: null })).toBeNull();
+  });
+
+  it("drops a big face, keeps the account", () => {
+    const s = readSiteSignIn({ lend: { session: null, accounts: [{ ...b, avatar: { id: "f", pad: "x".repeat(4000) } }] }, skipProfiles: [] });
+    expect(s?.lend?.accounts[0]).toEqual(b);
   });
 });

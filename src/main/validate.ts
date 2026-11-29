@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, HOST_COMMANDS, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, HOST_COMMANDS, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -173,4 +173,57 @@ export function readImportSites(v: unknown): { sites?: string[] } | null {
     out.add(s.toLowerCase());
   }
   return { sites: [...out] };
+}
+
+// ── site-signin ─────────────────────────────────────────────────────────────
+
+/** The most accounts one lend carries: the switcher's, with room. */
+export const MAX_LENT_ACCOUNTS = 32;
+const TOKEN_RE = /^[A-Za-z0-9_.:~+/=-]{8,512}$/;
+const USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
+
+function readLentAccount(v: unknown): NonNullable<SiteSignIn["lend"]>["accounts"][number] | null {
+  const o = obj(v);
+  if (!o || typeof o.token !== "string" || !TOKEN_RE.test(o.token)) return null;
+  if (typeof o.username !== "string" || !USERNAME_RE.test(o.username) || typeof o.userId !== "string" || !o.userId || o.userId.length > 64) return null;
+  const a: NonNullable<SiteSignIn["lend"]>["accounts"][number] = { token: o.token, username: o.username, userId: o.userId };
+  if (typeof o.display_name === "string") a.display_name = clip(o.display_name, 128);
+  if (o.kind === "human" || o.kind === "bot") a.kind = o.kind;
+  // The row's face: a file reference, kept only while it is small.
+  const av = obj(o.avatar);
+  if (av && typeof av.id === "string") {
+    const raw = JSON.stringify(av);
+    if (raw.length <= 2048) a.avatar = JSON.parse(raw) as unknown;
+  }
+  return a;
+}
+
+/** `setSiteSignIn`'s word: every account whole or the lend refused; the
+ *  session one of them; profiles by the ids `browsers.list` makes. */
+export function readSiteSignIn(v: unknown): SiteSignIn | null {
+  const o = obj(v);
+  if (!o || !Array.isArray(o.skipProfiles) || o.skipProfiles.length > 64) return null;
+  const skipProfiles: string[] = [];
+  for (const p of o.skipProfiles) {
+    const id = readProfileId(p);
+    if (!id) return null;
+    skipProfiles.push(id);
+  }
+  if (o.lend === null) return { lend: null, skipProfiles };
+  const l = obj(o.lend);
+  if (!l || !Array.isArray(l.accounts) || l.accounts.length === 0 || l.accounts.length > MAX_LENT_ACCOUNTS) return null;
+  const accounts: NonNullable<SiteSignIn["lend"]>["accounts"] = [];
+  for (const x of l.accounts) {
+    const a = readLentAccount(x);
+    if (!a || accounts.some((b) => b.username.toLowerCase() === a.username.toLowerCase())) return null;
+    accounts.push(a);
+  }
+  let session: NonNullable<SiteSignIn["lend"]>["session"] = null;
+  if (l.session !== null && l.session !== undefined) {
+    const s = obj(l.session);
+    const own = s && typeof s.username === "string" ? accounts.find((a) => a.username.toLowerCase() === String(s.username).toLowerCase()) : undefined;
+    if (!own || s?.token !== own.token) return null;
+    session = { userId: own.userId, username: own.username, token: own.token };
+  }
+  return { lend: { session, accounts }, skipProfiles };
 }

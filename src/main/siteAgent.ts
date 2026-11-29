@@ -5,7 +5,9 @@
 // site by itself — the tag's methods are sealed (sites.ts) — and a card runs in
 // the page's realm, so everything the page asks for here is checked again:
 // the tab must be a site on the main window's page, the grant must be live,
-// and the keyboard must not be in a password field.
+// and the keyboard must not be in a password field. Nor is a mafold.com page
+// signed in with the person's own account (siteSignIn.ts) read or used: there
+// the agent would be the person.
 
 import { dialog, type WebContents } from "electron";
 
@@ -14,6 +16,7 @@ import { log } from "./log";
 import { decideSiteNavigation, originOf } from "./policy";
 import type { Shell } from "./shell";
 import { pageSite, unsealed } from "./sites";
+import { showsLentMafold } from "./siteSignIn";
 import type { SiteAgentAct, SiteAgentActResult, SiteAgentBox, SiteAgentKey, SiteAgentLook } from "../shared/desktopHost.generated";
 
 /** The scripts run in a world of their own: the site's scripts can't see the
@@ -26,6 +29,8 @@ const OWN_ECHO_MS = 250;
  *  agent inside a message's state, which holds 64 KB a person. */
 const SHOT_WIDTH = 720;
 const SHOT_QUALITY = 55;
+/** What a `look` says on a mafold.com page signed in as the person. */
+const LENT_TEXT = "This is Mafold, signed in as the person: an agent doesn't read or use it. Ask the person, or go to another site.";
 
 const KEY_CODES: Record<SiteAgentKey, string> = {
   Enter: "Enter",
@@ -169,6 +174,7 @@ export class SiteAgents {
   async look(id: string, shot: boolean): Promise<SiteAgentLook | null> {
     const g = this.live(id);
     if (!g) return null;
+    if (showsLentMafold(this.shell, g.contents)) return { url: g.contents.getURL(), title: g.contents.getTitle(), w: 0, h: 0, items: [], text: LENT_TEXT };
     const real = unsealed(g.contents);
     const seen = (await real.executeJavaScriptInIsolatedWorld(WORLD, [{ code: LOOK_SCRIPT }])) as SiteAgentLook;
     if (!seen || typeof seen !== "object") return null;
@@ -183,7 +189,7 @@ export class SiteAgents {
 
   async locate(id: string, ref: string): Promise<SiteAgentBox | null> {
     const g = this.live(id);
-    if (!g) return null;
+    if (!g || showsLentMafold(this.shell, g.contents)) return null;
     const box = (await unsealed(g.contents).executeJavaScriptInIsolatedWorld(WORLD, [{ code: locateScript(ref) }])) as SiteAgentBox | null;
     return box && typeof box.x === "number" ? box : null;
   }
@@ -192,6 +198,8 @@ export class SiteAgents {
     const g = this.live(id);
     if (!g) return { ok: false, error: "ended" };
     const c = g.contents;
+    // `goto` takes the tab away from it, so that one still goes.
+    if (!("goto" in act) && showsLentMafold(this.shell, c)) return { ok: false, error: "mafold" };
     const real = unsealed(c);
     const own = () => {
       g.ownUntil = Date.now() + OWN_ECHO_MS;

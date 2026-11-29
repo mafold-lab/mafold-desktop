@@ -13,6 +13,7 @@ import { guardDownloads, guardPasskeyPicker } from "./security";
 import type { Shell } from "./shell";
 import { SiteGrants } from "./siteGrants";
 import { addProfileSession, siteSessionOf } from "./siteSessions";
+import { lendToSession, registerSiteSignIn } from "./siteSignIn";
 import { attachContextMenu } from "./contextMenu";
 import { PROFILE_PARTITION_PREFIX, profilePartition, SITE_INCOGNITO_PARTITION, SITE_PARTITION } from "../shared/desktopHost.generated";
 
@@ -21,6 +22,7 @@ let grants: SiteGrants | null = null;
 /** Every site contents the app creates, and the sessions they share. */
 export function guardSites(shell: Shell): void {
   grants = new SiteGrants(join(app.getPath("userData"), "site-permissions.json"));
+  registerSiteSignIn(shell);
   guardSiteSession(shell, SITE_PARTITION, grants);
   guardIncognito(shell);
   app.on("web-contents-created", (_e, contents) => {
@@ -187,6 +189,7 @@ function guardSiteSession(shell: Shell, partition: string, saved: SiteGrants): S
 
   guardPasskeyPicker(ses, shell);
   guardDownloads(ses, shell);
+  lendToSession(ses, partition);
   return ses;
 }
 

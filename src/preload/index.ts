@@ -51,6 +51,7 @@ import {
   type SiteAgentBox,
   type SiteAgentEvent,
   type SiteAgentLook,
+  type SiteSignIn,
   type UnreadSummary,
   type WindowAction,
   type WindowLayout,
@@ -129,6 +130,7 @@ if (webOrigin && window.location.origin === webOrigin) {
     ...(caps.includes("site-freeze")
       ? { freezeSite: (tab: number, frozen: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.siteFreeze, tab, frozen) }
       : null),
+    ...(caps.includes("site-signin") ? { setSiteSignIn: (s: SiteSignIn) => ipcRenderer.send(IPC.setSiteSignIn, s) } : null),
     ...(caps.includes("browser-profiles")
       ? {
           browsers: {

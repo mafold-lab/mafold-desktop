@@ -15,7 +15,8 @@ import { originOf } from "./policy";
 import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
-import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readSiteAct, readSiteFreeze, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { setSiteSignIn } from "./siteSignIn";
+import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readWindowCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
@@ -198,6 +199,15 @@ export function registerBridge(
       { ok: false, error: "failed" },
     );
   }
+
+  // Which accounts the sites' tabs are lent (siteSignIn.ts). The main page
+  // only: a conversation's own window was never offered it.
+  ipcMain.on(IPC.setSiteSignIn, (e, v) => {
+    if (!fromOurPage(shell, e)) return;
+    const s = readSiteSignIn(v);
+    if (s) setSiteSignIn(s);
+    else log("refused site sign-in: bad shape");
+  });
 
   // A site tab put away goes still, and back (siteFreeze.ts): only the
   // page's own site tabs, checked like an agent's.
