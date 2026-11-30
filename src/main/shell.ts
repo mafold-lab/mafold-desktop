@@ -9,6 +9,7 @@ import { shell as electronShell, webContents as electronWebContents, type BaseWi
 import type { BrowserProfiles } from "./browserProfiles";
 import type { ChatWindows } from "./chatWindows";
 import type { SiteAgents } from "./siteAgent";
+import type { SavedFiles } from "./savedFiles";
 import type { ShellConfig } from "./config";
 import type { Strings } from "./i18n";
 import type { WindowFrame } from "./frame";
@@ -32,6 +33,8 @@ export class Shell {
   /** The person's Chrome and Safari profiles brought in (browserProfiles/);
    *  macOS only. */
   browserProfiles: BrowserProfiles | null = null;
+  /** The files the page handed over to save, by token (savedFiles.ts). */
+  savedFiles: SavedFiles | null = null;
   quitting = false;
   updateReady = false;
   /** The page stopped answering (window.ts): it cannot take the update's restart. */

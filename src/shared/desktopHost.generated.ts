@@ -163,6 +163,13 @@ export const HOST_CAPS = [
   // it. A window's ‹ asks `on("chat-window-fold")` where its row is, answered by
   // `foldChatWindowTo`: the window folds into it, then `navigate` opens it here.
   "chat-window-fold",
+  // `download-files` — a Download the page handed over to save
+  // (mafold-web lib/statusIsland.ts) can show where it went: `downloads.saved`
+  // turns the hand-over's `blob:` link into a token once the file is in, and
+  // with it `show` opens its folder with the file picked, `saveAs` copies it
+  // where the person picks in the system's own dialog, `exists` says it is
+  // still there. The page never sees a path. Remembered across launches.
+  "download-files",
   // `update` — the shell's own new version: `on("update")` (checking,
   // downloading, ready, error) and `update` (restart into it, check now). Only
   // the shell has a version to install: the page updates by being the live site.
@@ -1037,6 +1044,18 @@ export interface MafoldHost {
     get(): Promise<boolean>;
     set(on: boolean): Promise<void>;
   };
+  /** `download-files` only — check the cap; an older shell has no such object. */
+  downloads?: {
+    /** The token the file handed over as `blobUrl` became once it is saved;
+     *  null if it didn't save (or nothing came of it in two minutes). */
+    saved(blobUrl: string): Promise<string | null>;
+    /** The file is still where it was saved (not moved or deleted). */
+    exists(token: string): Promise<boolean>;
+    /** Its folder, with it picked (Finder / Explorer). False: it isn't there. */
+    show(token: string): Promise<boolean>;
+    /** A copy where the person picks. False: cancelled, or it isn't there. */
+    saveAs(token: string): Promise<boolean>;
+  };
   /** `notify-settings` only — check the cap; an older shell has no such object. */
   notifications?: {
     permission(): Promise<NotifyPermission>;
@@ -1206,6 +1225,10 @@ export const IPC = {
   closeChatWindow: "mafold-host:close-chat-window",
   returnChatWindow: "mafold-host:return-chat-window",
   foldChatWindowTo: "mafold-host:fold-chat-window-to",
+  downloadsSaved: "mafold-host:downloads-saved",
+  downloadsExists: "mafold-host:downloads-exists",
+  downloadsShow: "mafold-host:downloads-show",
+  downloadsSaveAs: "mafold-host:downloads-save-as",
   /** main → renderer */
   event: "mafold-host:event",
 } as const;

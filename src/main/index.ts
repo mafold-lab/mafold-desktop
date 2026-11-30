@@ -32,6 +32,7 @@ import { enablePasskeys, guardAllContents, guardSession } from "./security";
 import { enableShareExtension } from "./shareExtension";
 import { Shell } from "./shell";
 import { guardSites } from "./sites";
+import { SavedFiles } from "./savedFiles";
 import { SiteAgents, siteAgentConfirm } from "./siteAgent";
 import { createTray, refreshTray, trayLabels } from "./tray";
 import { initUpdater } from "./updater";
@@ -52,6 +53,15 @@ if (os === "windows") app.setAppUserModelId(APP_ID);
 app.commandLine.appendSwitch("disable-background-timer-throttling");
 app.commandLine.appendSwitch("disable-features", "IntensiveWakeUpThrottling");
 app.commandLine.appendSwitch("disable-renderer-backgrounding");
+
+// Every sandboxed frame of a page — each `{% html %}` card, a file opened in
+// the viewer (mafold-web HtmlFrame) — gets a renderer of its own. Chromium's
+// default puts all of one site's sandboxed frames in ONE process, which lives
+// while any card is on screen and keeps what a closed page grew to: tplog's
+// 21.5 MB html deck left it at 6.8 GB after the deck was gone (11-30). Its
+// own process ends with its frame, and the memory goes back to the system.
+// (One more process per card on screen: ops 11-30 picked this.)
+app.commandLine.appendSwitch("enable-features", "IsolateSandboxedIframes:grouping/per-document");
 
 let shell: Shell | null = null;
 const early: string[] = [];
@@ -130,6 +140,9 @@ if (!app.requestSingleInstanceLock()) {
       if (name === "site-agent") s.siteAgents?.endAll();
     });
     const userData = app.getPath("userData");
+    // The files the page handed over to save (cap `download-files`): a
+    // Download already done shows where it went, after a restart too.
+    s.savedFiles = new SavedFiles(userData);
     // The light / dark picked in the app last time, before there is a window:
     // its ground and the page's first frame open in it (appearance.ts).
     nativeTheme.themeSource = readSavedAppearance(userData);

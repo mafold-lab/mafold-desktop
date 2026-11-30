@@ -182,7 +182,7 @@ export function guardSession(shell: Shell): Session {
   });
 
   guardPasskeyPicker(ses, shell);
-  guardDownloads(ses, shell);
+  guardDownloads(ses, shell, true);
   return ses;
 }
 
@@ -217,18 +217,24 @@ export function guardPasskeyPicker(ses: Session, shell: Shell): void {
 }
 
 /** Every download lands in the Downloads folder under a name of its own, and
- *  says so when it is done. */
-export function guardDownloads(ses: Session, shell: Shell): void {
+ *  says so when it is done. `remember` (the app's own session): a file the
+ *  page handed over (a `blob:` link of the web origin) is noted in
+ *  `shell.savedFiles`, so its Download can show where it went. */
+export function guardDownloads(ses: Session, shell: Shell, remember = false): void {
   ses.on("will-download", (_e, item) => {
     const dir = shell.cfg.test?.downloads ?? app.getPath("downloads");
     const name = uniqueName(item.getFilename(), (n) => existsSync(join(dir, n)));
     const path = join(dir, name);
     item.setSavePath(path);
+    const link = item.getURL();
+    const handed = remember && link.startsWith(`blob:${shell.cfg.webOrigin}/`) ? shell.savedFiles : null;
     item.once("done", (_ev, state) => {
       if (state !== "completed") {
         log("download", state);
+        handed?.failed(link);
         return;
       }
+      handed?.saved(link, path);
       if (!Notification.isSupported()) return;
       const n = new Notification({ title: shell.strings.t("desktop.download.done", { name }), body: shell.strings.t("desktop.download.show"), silent: true });
       n.on("click", () => electronShell.showItemInFolder(path));

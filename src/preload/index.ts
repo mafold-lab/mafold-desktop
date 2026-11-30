@@ -131,6 +131,16 @@ if (webOrigin && window.location.origin === webOrigin) {
       ? { freezeSite: (tab: number, frozen: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.siteFreeze, tab, frozen) }
       : null),
     ...(caps.includes("site-signin") ? { setSiteSignIn: (s: SiteSignIn) => ipcRenderer.send(IPC.setSiteSignIn, s) } : null),
+    ...(caps.includes("download-files")
+      ? {
+          downloads: {
+            saved: (blobUrl: string): Promise<string | null> => ipcRenderer.invoke(IPC.downloadsSaved, blobUrl),
+            exists: (token: string): Promise<boolean> => ipcRenderer.invoke(IPC.downloadsExists, token),
+            show: (token: string): Promise<boolean> => ipcRenderer.invoke(IPC.downloadsShow, token),
+            saveAs: (token: string): Promise<boolean> => ipcRenderer.invoke(IPC.downloadsSaveAs, token),
+          },
+        }
+      : null),
     ...(caps.includes("browser-profiles")
       ? {
           browsers: {

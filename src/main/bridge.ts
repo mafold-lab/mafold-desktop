@@ -3,7 +3,9 @@
 // answered, and a conversation's own window (chatWindows.ts) for the little it
 // was offered. Child windows, subframes, the offline page — dropped silently.
 
-import { app, ipcMain, nativeTheme, screen, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { copyFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { app, dialog, ipcMain, nativeTheme, screen, shell as electronShell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { arrangedBounds } from "./chrome";
 
 import { saveAppearance } from "./appearance";
@@ -12,6 +14,7 @@ import { RateLimit } from "./limits";
 import { log } from "./log";
 import { notifyPermission, openNotifySettings, showNotification, testNotification } from "./notify";
 import { originOf } from "./policy";
+import { isSavedToken } from "./savedFiles";
 import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
@@ -154,6 +157,38 @@ export function registerBridge(
   });
 
   handle<boolean>(IPC.siteDataClear, () => clearSiteData(), false);
+
+  // A Download the page handed over (cap `download-files`, savedFiles.ts):
+  // the page holds a token for each, never a path.
+  const blobPrefix = `blob:${shell.cfg.webOrigin}/`;
+  handle<string | null>(
+    IPC.downloadsSaved,
+    (url) => (typeof url === "string" && url.startsWith(blobPrefix) && url.length < 200 ? (shell.savedFiles?.waitFor(url, 120_000) ?? null) : null),
+    null,
+  );
+  const savedPath = (token: unknown) => (isSavedToken(token) ? (shell.savedFiles?.pathOf(token) ?? null) : null);
+  handle<boolean>(IPC.downloadsExists, (token) => savedPath(token) !== null, false);
+  handle<boolean>(
+    IPC.downloadsShow,
+    (token) => {
+      const path = savedPath(token);
+      if (path) electronShell.showItemInFolder(path);
+      return path !== null;
+    },
+    false,
+  );
+  handle<boolean>(
+    IPC.downloadsSaveAs,
+    async (token) => {
+      const path = savedPath(token);
+      if (!path) return false;
+      const to = shell.cfg.test?.saveAs ?? (await pickSaveAs(shell, basename(path)));
+      if (!to || to === path) return false;
+      await copyFile(path, to);
+      return true;
+    },
+    false,
+  );
 
   // An agent on a site tab (siteAgent.ts): the person says yes in the shell's
   // dialog; everything after that is checked against that grant.
@@ -438,4 +473,13 @@ export function registerBridge(
 
   // Expiry of abandoned authorizations, so a forgotten tab's promise settles.
   setInterval(() => shell.pending.sweep(Date.now()), 60_000).unref();
+}
+
+/** Where the person wants a copy of `name`, in the system's own save dialog;
+ *  null if they cancelled. */
+async function pickSaveAs(shell: Shell, name: string): Promise<string | null> {
+  const win = shell.window;
+  const options = { defaultPath: join(app.getPath("downloads"), name) };
+  const r = await (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options));
+  return r.canceled || !r.filePath ? null : r.filePath;
 }
