@@ -156,7 +156,7 @@ function guardSite(contents: WebContents, shell: Shell): void {
     const key = siteShortcut(input, process.platform === "darwin");
     if (!key) return;
     e.preventDefault();
-    if (key === "close-tab" || key === "focus-address" || key === "new-incognito") shell.emit("command", key);
+    if (key === "close-tab" || key === "focus-address" || key === "new-incognito") shell.siteCommand(contents, key);
     else if (key === "back" && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
     else if (key === "forward" && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
   });

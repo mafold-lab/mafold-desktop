@@ -163,6 +163,16 @@ export const HOST_CAPS = [
   // it. A window's ‹ asks `on("chat-window-fold")` where its row is, answered by
   // `foldChatWindowTo`: the window folds into it, then `navigate` opens it here.
   "chat-window-fold",
+  // `desk-window` — the Desk in a window of its own (flag desk, ops 12-01
+  // 「一个独立的窗口, 类似于open in new window. Everything, 包括photos和
+  // videos」): what a chat opens — a link, a document, a PDF, a picture or a
+  // clip — goes there as a tab. `openDesk` hands it one (`DeskOpen`) and
+  // brings the window up, making it first if need be. That window is the web
+  // app again with `desk` set and only `DESK_WINDOW_CAPS`: it hears each on
+  // `on("desk-open")` (what came before it listened waits for it), holds the
+  // tabs and their sites, and `closeDesk` closes it (its red light, its last
+  // tab). A link a site there opens comes to it, not to the main window.
+  "desk-window",
   // `download-files` — a Download the page handed over to save
   // (mafold-web lib/statusIsland.ts) can show where it went: `downloads.saved`
   // turns the hand-over's `blob:` link into a token once the file is in, and
@@ -184,6 +194,24 @@ export type HostCap = (typeof HOST_CAPS)[number];
  *  lights and its corners are the page's, as the main window's are (macOS: the
  *  shell drops the caps that OS lacks). */
 export const CHAT_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "chat-windows", "chat-channel-windows", "chat-window-return", "window-controls", "window-arrange", "window-corners"];
+
+/** What the Desk's window offers (`desk-window`): its sites and its lights.
+ *  `notify` as in a conversation's window: the page doesn't turn to Web Push,
+ *  and the main window notifies. An agent using a tab, a tab put away, the
+ *  sites' sign-in and everything about this computer stay the main window's. */
+export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "window-controls", "window-arrange", "window-corners"];
+
+/** One thing for the Desk (`openDesk`, `on("desk-open")`): a link, as a tab of
+ *  the sites' own, incognito, or in a browser profile — or a file, which the
+ *  page reads as its file tab (client-shared/appTabs.ts `FileTab`). The shell
+ *  carries it and reads no more of it than its size (`MAX_DESK_OPEN`). */
+export type DeskOpen =
+  | { kind: "site"; url: string; incognito?: true; profile?: { id: string; name: string } }
+  | { kind: "file"; file: Record<string, unknown> };
+
+/** The most one `DeskOpen` carries, as JSON: a chat's pictures and clips are
+ *  its media tab's strip, a few hundred lines at most. */
+export const MAX_DESK_OPEN = 1024 * 1024;
 
 /** The main window's corners under `window-corners`, in points, in macOS's
  *  continuous curve: CSS gets the same corner from `corner-shape: squircle` at
@@ -262,7 +290,7 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold" | "desk-open";
 
 /** A box in the page, CSS px from the top-left of its viewport (`chat-window-fold`). */
 export interface PageRect {
@@ -932,6 +960,8 @@ export interface MafoldHost {
   /** In one channel's own window (`chat-channel-windows`): that channel, or
    *  `ALL_CHANNEL`. Absent in a window for the whole conversation. */
   readonly soloChannel?: string;
+  /** In the Desk's own window (`desk-window`). */
+  readonly desk?: true;
 
   setUnread(u: UnreadSummary): void;
   notify(n: HostNotification): void;
@@ -949,6 +979,11 @@ export interface MafoldHost {
   /** `chat-window-fold` only: where that conversation's row is, asked by
    *  `on("chat-window-fold")`; null when it has none on screen. */
   foldChatWindowTo?(convId: string, rect: PageRect | null): void;
+  /** `desk-window` only: see the cap. From the Desk's own window, `openDesk`
+   *  is a tab there too. */
+  openDesk?(open: DeskOpen): void;
+  /** `desk-window` only: from the Desk's own window, it goes. */
+  closeDesk?(): void;
   /** Open `authorizeUrl` in the system browser and resolve with what the
    *  provider sent back to `/app/link/callback`. `state` must carry
    *  `DESKTOP_STATE_PREFIX` — that prefix is how the callback page, running in
@@ -990,6 +1025,8 @@ export interface MafoldHost {
   on(ev: "chat-windows", cb: (convIds: string[]) => void): () => void;
   /** `chat-window-fold`: a window is coming back; answer `foldChatWindowTo`. */
   on(ev: "chat-window-fold", cb: (convId: string) => void): () => void;
+  /** `desk-window`, in the Desk's own window: one more thing for it. */
+  on(ev: "desk-open", cb: (open: DeskOpen) => void): () => void;
   /** The page is (true) / is no longer (false) drawing the window's lights;
    *  the shell hides / shows the system's own accordingly. */
   setWindowControls(drawn: boolean): void;
@@ -1225,6 +1262,8 @@ export const IPC = {
   closeChatWindow: "mafold-host:close-chat-window",
   returnChatWindow: "mafold-host:return-chat-window",
   foldChatWindowTo: "mafold-host:fold-chat-window-to",
+  openDesk: "mafold-host:open-desk",
+  closeDesk: "mafold-host:close-desk",
   downloadsSaved: "mafold-host:downloads-saved",
   downloadsExists: "mafold-host:downloads-exists",
   downloadsShow: "mafold-host:downloads-show",

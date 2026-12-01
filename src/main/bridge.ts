@@ -19,7 +19,7 @@ import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskOpen, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readWindowCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
@@ -67,6 +67,9 @@ export const fromOurPage = (shell: Shell, e: IpcMainEvent | IpcMainInvokeEvent):
 /** The top frame of a conversation's own window, showing the web origin. */
 const fromChatWindow = (shell: Shell, e: IpcMainEvent): boolean => !!shell.chats?.owns(e.sender) && fromTopOf(e.sender, shell, e);
 
+/** The top frame of the Desk's own window (deskWindow.ts), showing the web origin. */
+const fromDesk = (shell: Shell, e: IpcMainEvent): boolean => !!shell.desk?.owns(e.sender) && fromTopOf(e.sender, shell, e);
+
 export function registerBridge(
   shell: Shell,
   os: "macos" | "windows" | "linux",
@@ -94,13 +97,19 @@ export function registerBridge(
       }
     });
 
-  on(IPC.subscribe, (_e, name) => {
+  // The Desk's window listens for itself (deskWindow.ts): what it hears is
+  // its own, never the main page's.
+  ipcMain.on(IPC.subscribe, (e, name) => {
     const n = readEventName(name);
-    if (n) shell.subscribe(n);
+    if (!n) return;
+    if (fromOurPage(shell, e)) shell.subscribe(n);
+    else if (fromDesk(shell, e)) shell.desk?.subscribe(n);
   });
-  on(IPC.unsubscribe, (_e, name) => {
+  ipcMain.on(IPC.unsubscribe, (e, name) => {
     const n = readEventName(name);
-    if (n) shell.unsubscribe(n);
+    if (!n) return;
+    if (fromOurPage(shell, e)) shell.unsubscribe(n);
+    else if (fromDesk(shell, e)) shell.desk?.unsubscribe(n);
   });
 
   on(IPC.setUnread, (_e, v) => {
@@ -132,7 +141,7 @@ export function registerBridge(
   handle<HostShare | null>(IPC.shareTake, () => (os === "macos" ? takeShare(shareInboxDir()) : null), null);
 
   ipcMain.on(IPC.openExternal, (e, url) => {
-    if (!fromOurPage(shell, e) && !fromChatWindow(shell, e)) return;
+    if (!fromOurPage(shell, e) && !fromChatWindow(shell, e) && !fromDesk(shell, e)) return;
     if (typeof url === "string" && url.length <= 8192) shell.openExternal(url, "page");
   });
 
@@ -154,6 +163,19 @@ export function registerBridge(
     if (!fromOurPage(shell, e)) return;
     const id = readConvId(conv);
     if (id) shell.chats?.foldTo(id, rect === null ? null : readPageRect(rect));
+  });
+
+  // The Desk (deskWindow.ts): the main page hands it what a chat opened, and
+  // so does the Desk's own page (a tab it opens itself). Closing it: from the
+  // main page on signing out, from its own page its red light or last tab.
+  ipcMain.on(IPC.openDesk, (e, open) => {
+    if (!fromOurPage(shell, e) && !fromDesk(shell, e)) return;
+    const o = readDeskOpen(open);
+    if (o) shell.desk?.show(o);
+    else log("refused desk open: bad shape");
+  });
+  ipcMain.on(IPC.closeDesk, (e) => {
+    if (fromOurPage(shell, e) || fromDesk(shell, e)) shell.desk?.close();
   });
 
   handle<boolean>(IPC.siteDataClear, () => clearSiteData(), false);
@@ -311,10 +333,11 @@ export function registerBridge(
   // The window's lights, drawn by the page (chrome.ts). macOS only: elsewhere
   // the cap is not offered and these are never sent.
   if (os === "macos") {
-    // A conversation's own window draws them too (chatWindows.ts): its page
-    // speaks for that window, and the main window's for the main one.
+    // A conversation's own window draws them too (chatWindows.ts), and the
+    // Desk's (deskWindow.ts): its page speaks for that window, and the main
+    // window's for the main one.
     const windowFor = (e: IpcMainEvent) =>
-      fromOurPage(shell, e) ? shell.window : fromChatWindow(shell, e) ? shell.chats?.windowOf(e.sender) : null;
+      fromOurPage(shell, e) ? shell.window : fromChatWindow(shell, e) ? shell.chats?.windowOf(e.sender) : fromDesk(shell, e) ? shell.desk?.windowOf(e.sender) : null;
     ipcMain.on(IPC.setWindowControls, (e, drawn) => {
       if (typeof drawn !== "boolean") return;
       const w = windowFor(e);

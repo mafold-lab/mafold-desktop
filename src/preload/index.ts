@@ -27,6 +27,7 @@ import {
   type DaemonDisableResult,
   type DaemonEnableResult,
   type DaemonStatus,
+  type DeskOpen,
   type DiagnoseResult,
   type HostCap,
   type HostCommand,
@@ -108,6 +109,7 @@ if (webOrigin && window.location.origin === webOrigin) {
     caps,
     ...(arg("solo-chat") ? { soloChat: arg("solo-chat") } : {}),
     ...(arg("solo-channel") ? { soloChannel: arg("solo-channel") } : {}),
+    ...(arg("desk") === "1" ? { desk: true as const } : {}),
     setUnread: (u: UnreadSummary) => ipcRenderer.send(IPC.setUnread, u),
     notify: (n: HostNotification) => ipcRenderer.send(IPC.notify, n),
     openExternal: (url: string) => ipcRenderer.send(IPC.openExternal, url),
@@ -115,6 +117,12 @@ if (webOrigin && window.location.origin === webOrigin) {
     closeChatWindow: () => ipcRenderer.send(IPC.closeChatWindow),
     returnChatWindow: () => ipcRenderer.send(IPC.returnChatWindow),
     foldChatWindowTo: (convId: string, rect: PageRect | null) => ipcRenderer.send(IPC.foldChatWindowTo, convId, rect),
+    ...(caps.includes("desk-window") || arg("desk") === "1"
+      ? {
+          openDesk: (open: DeskOpen) => ipcRenderer.send(IPC.openDesk, JSON.stringify(open)),
+          closeDesk: () => ipcRenderer.send(IPC.closeDesk),
+        }
+      : null),
     clearSiteData: (): Promise<boolean> => ipcRenderer.invoke(IPC.siteDataClear),
     ...(caps.includes("site-agent")
       ? {
@@ -166,6 +174,16 @@ if (webOrigin && window.location.origin === webOrigin) {
           try {
             const l = JSON.parse(p) as { profile?: unknown; url?: unknown };
             if (typeof l.profile === "string" && typeof l.url === "string") (cb as unknown as (l: ProfileLink) => void)({ profile: l.profile, url: l.url });
+          } catch {
+            /* a malformed frame is dropped */
+          }
+        });
+      }
+      if (name === "desk-open") {
+        return subscribe(name, (p) => {
+          if (typeof p !== "string") return;
+          try {
+            (cb as unknown as (o: DeskOpen) => void)(JSON.parse(p) as DeskOpen);
           } catch {
             /* a malformed frame is dropped */
           }

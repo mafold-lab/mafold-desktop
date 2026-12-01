@@ -8,6 +8,7 @@ import { shell as electronShell, webContents as electronWebContents, type BaseWi
 
 import type { BrowserProfiles } from "./browserProfiles";
 import type { ChatWindows } from "./chatWindows";
+import type { DeskWindow } from "./deskWindow";
 import type { SiteAgents } from "./siteAgent";
 import type { SavedFiles } from "./savedFiles";
 import type { ShellConfig } from "./config";
@@ -28,6 +29,8 @@ export class Shell {
   frame: WindowFrame | null = null;
   /** The conversations in windows of their own (chatWindows.ts). */
   chats: ChatWindows | null = null;
+  /** The Desk's own window (deskWindow.ts). */
+  desk: DeskWindow | null = null;
   /** The tabs the person let an agent use (siteAgent.ts). */
   siteAgents: SiteAgents | null = null;
   /** The person's Chrome and Safari profiles brought in (browserProfiles/);
@@ -195,14 +198,24 @@ export class Shell {
    *  incognito tab stays incognito, and one from a browser profile's tab stays
    *  in that profile. A page that doesn't listen for the profile's links (an
    *  older web) gets it as a plain link: a tab of the sites' own, signed in
-   *  nowhere, rather than none. */
+   *  nowhere, rather than none. A site on the Desk's own window (deskWindow.ts)
+   *  opens its link there, by the same rules. */
   openTab(url: string, from: WebContents): void {
     const site = siteSessionOf(from.session);
-    if (site?.profile && this.isSubscribed("open-profile-link")) {
+    const desk = from.getType() === "webview" && from.hostWebContents && this.desk?.owns(from.hostWebContents) ? this.desk : null;
+    const to = desk ?? this;
+    if (site?.profile && to.isSubscribed("open-profile-link")) {
       const link: ProfileLink = { profile: site.profile, url };
-      this.emit("open-profile-link", JSON.stringify(link));
-    } else this.emit(site?.partition === SITE_INCOGNITO_PARTITION ? "open-incognito-link" : "open-link", url);
+      to.emit("open-profile-link", JSON.stringify(link));
+    } else to.emit(site?.partition === SITE_INCOGNITO_PARTITION ? "open-incognito-link" : "open-link", url);
     if (this.chats?.owns(from)) this.showWindow();
+  }
+
+  /** A site's shortcut (sites.ts): to the page whose tab it is. */
+  siteCommand(from: WebContents, cmd: string): void {
+    const host = from.hostWebContents;
+    if (host && this.desk?.owns(host)) this.desk.emit("command", cmd);
+    else this.emit("command", cmd);
   }
 
   /** Open in the system's handler — http(s), mailto, tel only, at most once a

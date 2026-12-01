@@ -15,6 +15,7 @@ import { launchedAtLogin, makeAutostart } from "./autostart";
 import { registerBridge } from "./bridge";
 import { BrowserProfiles } from "./browserProfiles";
 import { ChatWindows } from "./chatWindows";
+import { DeskWindow } from "./deskWindow";
 import { APP_ID, resolveConfig } from "./config";
 import { attachContextMenu } from "./contextMenu";
 import { coverBounds, coverUp } from "./cover";
@@ -154,6 +155,9 @@ if (!app.requestSingleInstanceLock()) {
     attachContextMenu(page, s);
     const chats = new ChatWindows(s, os, userData);
     s.chats = chats;
+    // The Desk's own window, when the page first hands it something.
+    const desk = new DeskWindow(s, os, userData);
+    s.desk = desk;
     // They come back with Mafold, once there is a window to come back beside:
     // opened at login into the tray, not before the person opens it.
     if (win.isVisible()) chats.restore();
@@ -312,6 +316,10 @@ if (!app.requestSingleInstanceLock()) {
         // …and how round each is cut (0: the system's corners).
         chatWindowCorners: () => chats.corners(),
         openChatWindow: (conv: string, at?: { x: number; y: number }) => chats.show({ conv }, at),
+        // The Desk's window (deskWindow.ts): open or not, and what its page listens to.
+        deskOpen: () => desk.isOpen(),
+        deskPage: () => desk.page,
+        deskSubscribed: (name: HostEventName) => desk.isSubscribed(name),
       };
     }
   });

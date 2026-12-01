@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, HOST_COMMANDS, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, HOST_COMMANDS, MAX_DESK_OPEN, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,7 +67,22 @@ export const readPageRect = (v: unknown): PageRect | null => {
 };
 
 export const readEventName = (v: unknown): HostEventName | null =>
-  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "chat-windows" || v === "chat-window-fold" ? v : null;
+  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" ? v : null;
+
+/** `openDesk`: the page's `DeskOpen`, as JSON — passed on as it came, once it
+ *  is the shape and size of one. What the file tab holds is the Desk's page's
+ *  to read; a site's link the Desk's sites guard like any other. */
+export function readDeskOpen(v: unknown): string | null {
+  if (typeof v !== "string" || v.length > MAX_DESK_OPEN) return null;
+  try {
+    const o = JSON.parse(v) as { kind?: unknown; url?: unknown; file?: unknown };
+    if (o.kind === "site") return typeof o.url === "string" && o.url.length <= 8192 ? v : null;
+    if (o.kind === "file") return !!o.file && typeof o.file === "object" && !Array.isArray(o.file) ? v : null;
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export const readWindowAction = (v: unknown): WindowAction | null =>
   typeof v === "string" && (WINDOW_ACTIONS as readonly string[]).includes(v) ? (v as WindowAction) : null;

@@ -36,12 +36,13 @@ const CHILD = { width: 520, height: 720 };
 /** Every web contents the app ever creates — main window, child popups. */
 export function guardAllContents(shell: Shell): void {
   app.on("web-contents-created", (_e, contents) => {
-    // The one <webview> the app has: a site on a tab of the page, in the sites'
-    // own session (or a browser profile's), with nothing of the shell's. Any other attempt is hostile.
-    // (Prefs are what the guest gets: the tag's attributes count for nothing.)
+    // The one <webview> the app has: a site on a tab of the page — the main
+    // window's, or the Desk's (deskWindow.ts) — in the sites' own session (or
+    // a browser profile's), with nothing of the shell's. Any other attempt is
+    // hostile. (Prefs are what the guest gets: the tag's attributes count for nothing.)
     contents.on("will-attach-webview", (e, prefs, params) => {
       const imported = (partition: string) => !!shell.browserProfiles?.imported(partition);
-      if (contents !== shell.page || !mayAttachSite(contents.getURL(), params, shell.cfg, imported)) {
+      if ((contents !== shell.page && !shell.desk?.owns(contents)) || !mayAttachSite(contents.getURL(), params, shell.cfg, imported)) {
         log("refused webview:", redact(params.src ?? ""));
         e.preventDefault();
         return;
