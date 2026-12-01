@@ -3,10 +3,23 @@
 // not draw its own (where the page handles `contextmenu` itself, Chromium never
 // asks us).
 
-import { clipboard, Menu, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { BrowserWindow, clipboard, Menu, type BaseWindow, type MenuItemConstructorOptions, type WebContents } from "electron";
 
 import { isExternalUrl } from "./policy";
 import type { Shell } from "./shell";
+
+/** The window `contents` is drawn in, which its menu goes up over. A site's
+ *  is its page's; the main window's page is a view in it (window.ts), not a
+ *  BrowserWindow's own; every other page here — a conversation's window, the
+ *  Desk's either way — is one's. Never just the main window: a menu goes up
+ *  over the window it names, and named the main one, a right-click in the
+ *  Desk brought the main window up over it (ops 12-01). */
+export function menuWindowOf(contents: WebContents, shell: Pick<Shell, "page" | "window">): BaseWindow | undefined {
+  const page = contents.getType() === "webview" ? contents.hostWebContents : contents;
+  if (!page || page.isDestroyed()) return undefined;
+  if (page === shell.page) return shell.window && !shell.window.isDestroyed() ? shell.window : undefined;
+  return BrowserWindow.fromWebContents(page) ?? undefined;
+}
 
 export function attachContextMenu(contents: WebContents, shell: Shell): void {
   contents.on("context-menu", (_e, p) => {
@@ -62,6 +75,8 @@ export function attachContextMenu(contents: WebContents, shell: Shell): void {
     }
 
     while (items.length && items[items.length - 1].type === "separator") items.pop();
-    if (items.length) Menu.buildFromTemplate(items).popup({ window: shell.window ?? undefined });
+    // Over the window it was asked in: none found (it is going), none at all.
+    const win = menuWindowOf(contents, shell);
+    if (items.length && win) Menu.buildFromTemplate(items).popup({ window: win });
   });
 }

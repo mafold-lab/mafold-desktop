@@ -67,7 +67,7 @@ export const readPageRect = (v: unknown): PageRect | null => {
 };
 
 export const readEventName = (v: unknown): HostEventName | null =>
-  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" ? v : null;
+  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "open-app" ? v : null;
 
 /** `openDesk`: the page's `DeskOpen`, as JSON — passed on as it came, once it
  *  is the shape and size of one. What the file tab holds is the Desk's page's
@@ -122,7 +122,8 @@ export const readSiteFreeze = (tab: unknown, frozen: unknown): { tab: number; fr
   return t && typeof frozen === "boolean" ? { tab: t, frozen } : null;
 };
 
-/** A grant id, as the shell made it (`crypto.randomUUID`). */
+/** A grant id, as the shell made it (`crypto.randomUUID`); an `open-app`
+ *  question's id too (openApp.ts). */
 export const readGrantId = (v: unknown): string | null => (typeof v === "string" && ID_RE.test(v) ? v : null);
 
 /** The agent the dialog names: a Mafold username (`owner:bot` for a bot). */

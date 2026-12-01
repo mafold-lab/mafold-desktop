@@ -184,6 +184,14 @@ export function registerBridge(
     if (a) shell.desk?.control(a);
   });
 
+  // "Open Telegram?" (cap `open-app`, openApp.ts): the person's answer, from
+  // the page it was asked of — the main page, or the Desk's own.
+  ipcMain.on(IPC.answerOpenApp, (e, id, open, always) => {
+    if (!fromOurPage(shell, e) && !fromDesk(shell, e)) return;
+    const ask = readGrantId(id);
+    if (ask) shell.openApps?.answer(e.sender, ask, open === true, always === true);
+  });
+
   handle<boolean>(IPC.siteDataClear, () => clearSiteData(), false);
 
   // A Download the page handed over (cap `download-files`, savedFiles.ts):

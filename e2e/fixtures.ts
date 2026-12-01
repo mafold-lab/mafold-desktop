@@ -90,6 +90,9 @@ export async function startOrigins(): Promise<Origins> {
 <a id="tab" target="_blank" href="${apiOrigin}/opened">a link</a>
 <a id="mail" href="mailto:someone@example.com">mail</a>
 <a id="app" href="vscode://file/etc/passwd">another program</a>
+<a id="tg" href="tg://resolve?domain=mafold">telegram</a>
+<a id="zoom" href="zoommtg://zoom.us/join?confno=1">a program nobody has</a>
+<button id="tgPopup" onclick="window.open('tg://resolve?domain=popup')">telegram, in a popup</button>
 <a id="file" href="${apiOrigin}/download/report.txt">a file</a>
 <button id="popup" onclick="window.__popup = window.open('${apiOrigin}/signin', 'signin', 'width=420,height=420')">sign in</button>
 <button id="reserve" onclick="window.__popup = window.open(''); setTimeout(() => { window.__popup.location.href = '${apiOrigin}/signin'; }, 50)">sign in, address later</button>

@@ -4,7 +4,7 @@
 // to the events.
 
 import type { ShellConfig } from "./config";
-import { PROFILE_PARTITION_PREFIX, SITE_INCOGNITO_PARTITION, SITE_PARTITION } from "../shared/desktopHost.generated";
+import { DEEP_LINK_SCHEME, PROFILE_PARTITION_PREFIX, SITE_INCOGNITO_PARTITION, SITE_PARTITION } from "../shared/desktopHost.generated";
 
 type Origins = Pick<ShellConfig, "webOrigin" | "apiOrigin">;
 
@@ -24,6 +24,98 @@ export const isExternalUrl = (raw: string): boolean => {
   const u = parse(raw);
   return !!u && EXTERNAL_PROTOCOLS.has(u.protocol);
 };
+
+/** Schemes no site may send the person to, whatever program says it takes
+ *  them: the browser's own insides, files on this computer, script, and
+ *  Mafold's own (`mafold:`, and anything named for it). With them, the ones
+ *  Chrome refuses to hand to another program (its ExternalProtocolHandler) and
+ *  the Windows ones that have been used to run code from a link. */
+const NEVER_APP = new Set([
+  "file",
+  "filesystem",
+  "javascript",
+  "vbscript",
+  "data",
+  "blob",
+  "about",
+  "chrome",
+  "chrome-extension",
+  "chrome-untrusted",
+  "chrome-search",
+  "chrome-error",
+  "devtools",
+  "view-source",
+  "isolated-app",
+  "ws",
+  "wss",
+  "ftp",
+  "afp",
+  "disk",
+  "disks",
+  "hcp",
+  "ie.http",
+  "ms-help",
+  "nntp",
+  "res",
+  "shell",
+  "vnd.ms.radio",
+  "ms-msdt",
+  "ms-officecmd",
+  "search",
+  "search-ms",
+  "jar",
+  "intent",
+]);
+
+/** The scheme of a link to another program on this computer — `tg:`,
+ *  `zoommtg:`, `slack:`, `vscode:` — which a site may ask to open (Chrome's
+ *  "Open Telegram?", ops 12-01): lower-case, without the colon. Null for the
+ *  web, mail and phone (they go as they always did), for what never opens
+ *  (`NEVER_APP`), and for a one-letter scheme, which is a Windows drive. */
+export function appLinkScheme(raw: string): string | null {
+  const u = parse(raw);
+  if (!u || EXTERNAL_PROTOCOLS.has(u.protocol)) return null;
+  const s = u.protocol.slice(0, -1).toLowerCase();
+  if (s.length < 2 || !/^[a-z][a-z0-9+.-]*$/.test(s) || NEVER_APP.has(s) || s.startsWith(DEEP_LINK_SCHEME)) return null;
+  return s;
+}
+
+/** Where "Always allow" is kept among a site's answers (siteGrants.ts): one
+ *  word per scheme, beside its camera and microphone. */
+export const appLinkGrant = (scheme: string): string => `app:${scheme}`;
+
+/** The program's name as the person knows it: what the system calls the
+ *  handler, without a bundle's or a program file's ending. */
+export const appName = (raw: string): string =>
+  raw
+    .trim()
+    .replace(/\.(app|exe)$/i, "")
+    .trim()
+    .slice(0, 64);
+
+export interface AppLinkAsk {
+  /** The site's origin, the one asking. Only a site on the web asks. */
+  site: string | null;
+  /** The program the system would open; empty when it has none. */
+  app: string;
+  /** The person pressed or typed in the site just now — Chrome's user gesture
+   *  (shell.ts `siteActs`). A site can't launch a program by itself. */
+  touched: boolean;
+  /** The person said "Always allow" for this site and scheme. */
+  always: boolean;
+  /** Someone draws the question: the page whose tab it is listens (`open-app`). */
+  asker: boolean;
+}
+
+/** What becomes of a site's link to another program. Nothing opens it when
+ *  nothing would (no program, Linux): no question about nothing. */
+export function decideAppLink(a: AppLinkAsk): "open" | "ask" | "refuse" {
+  const site = a.site ? parse(a.site) : null;
+  if (!site || (site.protocol !== "https:" && site.protocol !== "http:")) return "refuse";
+  if (!a.touched || !a.app) return "refuse";
+  if (a.always) return "open";
+  return a.asker ? "ask" : "refuse";
+}
 
 /** A file download from the api: `<api>/download/<id>` answers with
  *  `Content-Disposition: attachment`, and the web links to it as a plain
@@ -49,7 +141,8 @@ export function decideNavigation(raw: string, o: Origins, tabs = false): NavDeci
   return "deny";
 }
 
-export type OpenDecision = "tab" | "external" | "child" | "deny";
+/** `app`: a site's link to another program, asked about (`decideAppLink`). */
+export type OpenDecision = "tab" | "external" | "child" | "app" | "deny";
 
 /** How the opening was asked for (Electron's `details`) and what can take it. */
 export interface OpenWay {
@@ -89,6 +182,7 @@ const NOT_TAKEN: OpenWay = { disposition: "foreground-tab", features: "", frameN
 export function decideWindowOpen(raw: string, referrer: string, o: Origins, way: OpenWay = NOT_TAKEN): OpenDecision {
   if (raw === "about:blank" && way.site) return "child";
   const u = parse(raw);
+  if (way.site && appLinkScheme(raw)) return "app";
   if (!u || !EXTERNAL_PROTOCOLS.has(u.protocol)) return "deny";
   if (u.protocol !== "https:" && u.protocol !== "http:") return "external";
   const from = parse(referrer);
@@ -99,12 +193,14 @@ export function decideWindowOpen(raw: string, referrer: string, o: Origins, way:
 }
 
 /** A site on a tab going somewhere by itself: the web, and mailto/tel to the
- *  system. Nothing else: a site can't launch another program. */
-export function decideSiteNavigation(raw: string): "allow" | "external" | "deny" {
+ *  system. Another program only by asking the person (`app`, `decideAppLink`);
+ *  nothing else. */
+export function decideSiteNavigation(raw: string): "allow" | "external" | "app" | "deny" {
   const u = parse(raw);
   if (!u) return "deny";
   if (u.protocol === "https:" || u.protocol === "http:" || raw === "about:blank") return "allow";
-  return EXTERNAL_PROTOCOLS.has(u.protocol) ? "external" : "deny";
+  if (EXTERNAL_PROTOCOLS.has(u.protocol)) return "external";
+  return appLinkScheme(raw) ? "app" : "deny";
 }
 
 /** A `<webview>` may stand in one place: the page, on the web origin, showing

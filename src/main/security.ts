@@ -95,6 +95,11 @@ export function guardAllContents(shell: Shell): void {
         shell.openTab(details.url, contents);
         return { action: "deny" };
       }
+      // A site opening another program: asked about (openApp.ts).
+      if (decision === "app") {
+        shell.openApps?.ask(contents, details.url, "window-open");
+        return { action: "deny" };
+      }
       if (decision === "external") {
         shell.openExternal(details.url, "window-open");
         return { action: "deny" };

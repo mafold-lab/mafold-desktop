@@ -194,6 +194,18 @@ export const HOST_CAPS = [
   // showing a window. A reload of the main page, signing out
   // (`deskControl("close")`) and quitting end it.
   "desk-drawn",
+  // `open-app` — a site on a tab sending the person to another program on this
+  // computer (`tg:`, `zoommtg:`, `slack:`, `vscode:` …) is asked about, as
+  // Chrome asks "Open Telegram?" (ops 12-01): the shell names the program the
+  // system would open and asks the page whose tab it is on `on("open-app")`
+  // (`OpenAppAsk`); the page draws the question in the window the site is in
+  // and answers `answerOpenApp`. Only after the person pressed or typed in the
+  // site, only when the system has a program for it, never for the schemes
+  // nothing should open (mafold-desktop policy.ts `appLinkScheme`). "Always
+  // allow" is kept per site and scheme with what the site was allowed
+  // (`clearSiteData` forgets it). While nobody listens — an older page — such
+  // a link is refused, as before.
+  "open-app",
   // `download-files` — a Download the page handed over to save
   // (mafold-web lib/statusIsland.ts) can show where it went: `downloads.saved`
   // turns the hand-over's `blob:` link into a token once the file is in, and
@@ -220,7 +232,7 @@ export const CHAT_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links",
  *  `notify` as in a conversation's window: the page doesn't turn to Web Push,
  *  and the main window notifies. An agent using a tab, a tab put away, the
  *  sites' sign-in and everything about this computer stay the main window's. */
-export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "window-controls", "window-arrange", "window-corners"];
+export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "open-app", "window-controls", "window-arrange", "window-corners"];
 
 /** One thing for the Desk (`openDesk`, `on("desk-open")`): a link, as a tab of
  *  the sites' own, incognito, or in a browser profile — or a file, which the
@@ -229,6 +241,19 @@ export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links",
 export type DeskOpen =
   | { kind: "site"; url: string; incognito?: true; profile?: { id: string; name: string } }
   | { kind: "file"; file: Record<string, unknown> };
+
+/** `open-app`: a site on a tab asks to open another program. The page asks
+ *  the person, in the window the site is in, and answers with `id`. */
+export interface OpenAppAsk {
+  /** The shell's name for this question; nothing else of it comes back. */
+  id: string;
+  /** The program, as the system names it ("Telegram"). */
+  app: string;
+  /** The site asking, as an origin ("https://t.me"). */
+  origin: string;
+  /** On a tab of the Desk the main page draws (`desk-drawn`), not its own. */
+  desk?: true;
+}
 
 /** The frame name the main page opens the drawn Desk's window under
  *  (`desk-drawn`): the one `window.open` from it the shell lets through as a
@@ -322,7 +347,7 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "open-app";
 
 /** A box in the page, CSS px from the top-left of its viewport (`chat-window-fold`). */
 export interface PageRect {
@@ -1021,6 +1046,9 @@ export interface MafoldHost {
   closeDesk?(): void;
   /** `desk-drawn` only: see the cap. Nothing when the Desk's window isn't open. */
   deskControl?(action: DeskAction): void;
+  /** `open-app` only: the person's answer to `on("open-app")`. `always`
+   *  (with `open`): this site opens such links from now on without asking. */
+  answerOpenApp?(id: string, open: boolean, always: boolean): void;
   /** Open `authorizeUrl` in the system browser and resolve with what the
    *  provider sent back to `/app/link/callback`. `state` must carry
    *  `DESKTOP_STATE_PREFIX` — that prefix is how the callback page, running in
@@ -1069,6 +1097,8 @@ export interface MafoldHost {
   on(ev: "desk-window", cb: (s: WindowState) => void): () => void;
   /** `desk-drawn`: a shortcut pressed on one of the drawn Desk's sites. */
   on(ev: "desk-command", cb: (cmd: HostCommand) => void): () => void;
+  /** `open-app`: a site on a tab asks to open another program. */
+  on(ev: "open-app", cb: (ask: OpenAppAsk) => void): () => void;
   /** The page is (true) / is no longer (false) drawing the window's lights;
    *  the shell hides / shows the system's own accordingly. */
   setWindowControls(drawn: boolean): void;
@@ -1307,6 +1337,7 @@ export const IPC = {
   openDesk: "mafold-host:open-desk",
   closeDesk: "mafold-host:close-desk",
   deskControl: "mafold-host:desk-control",
+  answerOpenApp: "mafold-host:answer-open-app",
   downloadsSaved: "mafold-host:downloads-saved",
   downloadsExists: "mafold-host:downloads-exists",
   downloadsShow: "mafold-host:downloads-show",

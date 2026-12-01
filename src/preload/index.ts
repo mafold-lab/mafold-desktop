@@ -44,6 +44,7 @@ import {
   type MafoldHost,
   type NotifyPermission,
   type OAuthResult,
+  type OpenAppAsk,
   type PageRect,
   type ProfileLink,
   type RuntimeLoginResult,
@@ -125,6 +126,9 @@ if (webOrigin && window.location.origin === webOrigin) {
         }
       : null),
     ...(caps.includes("desk-drawn") ? { deskControl: (action: DeskAction) => ipcRenderer.send(IPC.deskControl, action) } : null),
+    ...(caps.includes("open-app")
+      ? { answerOpenApp: (id: string, open: boolean, always: boolean) => ipcRenderer.send(IPC.answerOpenApp, id, open === true, always === true) }
+      : null),
     clearSiteData: (): Promise<boolean> => ipcRenderer.invoke(IPC.siteDataClear),
     ...(caps.includes("site-agent")
       ? {
@@ -186,6 +190,19 @@ if (webOrigin && window.location.origin === webOrigin) {
           if (typeof p !== "string") return;
           try {
             (cb as unknown as (o: DeskOpen) => void)(JSON.parse(p) as DeskOpen);
+          } catch {
+            /* a malformed frame is dropped */
+          }
+        });
+      }
+      if (name === "open-app") {
+        return subscribe(name, (p) => {
+          if (typeof p !== "string") return;
+          try {
+            const a = JSON.parse(p) as { id?: unknown; app?: unknown; origin?: unknown; desk?: unknown };
+            if (typeof a.id === "string" && typeof a.app === "string" && typeof a.origin === "string") {
+              (cb as unknown as (a: OpenAppAsk) => void)({ id: a.id, app: a.app, origin: a.origin, ...(a.desk === true ? { desk: true as const } : {}) });
+            }
           } catch {
             /* a malformed frame is dropped */
           }

@@ -9,6 +9,7 @@ import { shell as electronShell, webContents as electronWebContents, type BaseWi
 import type { BrowserProfiles } from "./browserProfiles";
 import type { ChatWindows } from "./chatWindows";
 import type { DeskWindow } from "./deskWindow";
+import type { OpenApps } from "./openApp";
 import type { SiteAgents } from "./siteAgent";
 import type { SavedFiles } from "./savedFiles";
 import type { ShellConfig } from "./config";
@@ -17,7 +18,7 @@ import type { WindowFrame } from "./frame";
 import { RateLimit, RecentActs } from "./limits";
 import { log, redact } from "./log";
 import { PendingAuth } from "./oauth";
-import { isExternalUrl } from "./policy";
+import { appLinkScheme, isExternalUrl } from "./policy";
 import { siteSessionOf } from "./siteSessions";
 import { IPC, SITE_INCOGNITO_PARTITION, type HostEventEnvelope, type HostEventName, type ProfileLink, type UnreadSummary } from "../shared/desktopHost.generated";
 
@@ -33,6 +34,8 @@ export class Shell {
   desk: DeskWindow | null = null;
   /** The tabs the person let an agent use (siteAgent.ts). */
   siteAgents: SiteAgents | null = null;
+  /** Sites on tabs asking to open another program (openApp.ts). */
+  openApps: OpenApps | null = null;
   /** The person's Chrome and Safari profiles brought in (browserProfiles/);
    *  macOS only. */
   browserProfiles: BrowserProfiles | null = null;
@@ -235,6 +238,27 @@ export class Shell {
       return true;
     }
     void electronShell.openExternal(url).catch((e) => log("openExternal failed:", e));
+    return true;
+  }
+
+  /** A site's link to another program (openApp.ts), once the person said so
+   *  or always lets that site: the system opens it in its program. The same
+   *  once-a-second limit as `openExternal`, apart from it — an answer right
+   *  after a link isn't the page running away; under e2e written down instead. */
+  openAppLink(url: string, why: string): boolean {
+    if (!appLinkScheme(url)) {
+      log("refused app link:", why, redact(url));
+      return false;
+    }
+    if (!this.externalLimit.allow("app", Date.now())) {
+      log("rate-limited app link:", why);
+      return false;
+    }
+    if (this.cfg.test?.externalLog) {
+      appendFileSync(this.cfg.test.externalLog, `${why}\t${url}\n`);
+      return true;
+    }
+    void electronShell.openExternal(url).catch((e) => log("open app link failed:", e));
     return true;
   }
 

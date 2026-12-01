@@ -8,7 +8,7 @@ import { app, dialog, session as electronSession, webContents as electronWebCont
 import { join } from "node:path";
 
 import { log, redact } from "./log";
-import { decideSiteNavigation, originOf, siteAsks, sitePermission, siteQuestion, siteShortcut, siteUserAgent } from "./policy";
+import { appLinkScheme, decideSiteNavigation, originOf, siteAsks, sitePermission, siteQuestion, siteShortcut, siteUserAgent } from "./policy";
 import { guardDownloads, guardPasskeyPicker } from "./security";
 import type { Shell } from "./shell";
 import { SiteGrants } from "./siteGrants";
@@ -18,6 +18,12 @@ import { attachContextMenu } from "./contextMenu";
 import { PROFILE_PARTITION_PREFIX, profilePartition, SITE_INCOGNITO_PARTITION, SITE_PARTITION } from "../shared/desktopHost.generated";
 
 let grants: SiteGrants | null = null;
+/** What each of the sites' sessions keeps of the person's answers: the sites'
+ *  own, incognito's (in memory), each profile's. */
+const sessionGrants = new WeakMap<Session, SiteGrants>();
+
+/** The answers kept for the session a site is in (openApp.ts). */
+export const siteGrantsOf = (ses: Session): SiteGrants | null => sessionGrants.get(ses) ?? null;
 
 /** Every site contents the app creates, and the sessions they share. */
 export function guardSites(shell: Shell): void {
@@ -133,6 +139,7 @@ function guardSite(contents: WebContents, shell: Shell): void {
     if (decision === "allow") return;
     e.preventDefault();
     if (decision === "external") shell.openExternal(url, "site");
+    else if (decision === "app") shell.openApps?.ask(contents, url, "site");
     else log("refused site navigation:", redact(url));
   };
   contents.on("will-navigate", (e) => go(e, e.url));
@@ -166,10 +173,18 @@ function guardSite(contents: WebContents, shell: Shell): void {
 
 function guardSiteSession(shell: Shell, partition: string, saved: SiteGrants): Session {
   const ses = electronSession.fromPartition(partition);
+  sessionGrants.set(ses, saved);
   ses.setUserAgent(siteUserAgent(ses.getUserAgent()));
 
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
-    const d = details as { requestingUrl?: string; mediaTypes?: string[] };
+    const d = details as { requestingUrl?: string; mediaTypes?: string[]; externalURL?: string };
+    // A frame inside the site sent the person to another program (its top
+    // document's own links stop at `will-navigate`): asked about the same way,
+    // and opened by the shell if at all, never by Chromium here.
+    if (permission === "openExternal" && wc && d.externalURL && appLinkScheme(d.externalURL)) {
+      shell.openApps?.ask(wc, d.externalURL, "site-frame", d.requestingUrl);
+      return callback(false);
+    }
     const decision = sitePermission(permission);
     if (decision !== "ask") return callback(decision === "allow");
     const origin = originOf(d.requestingUrl ?? wc.getURL());

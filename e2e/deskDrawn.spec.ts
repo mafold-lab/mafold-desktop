@@ -215,3 +215,70 @@ test("it comes back where it was left", async () => {
   const b = await drawnBounds();
   expect({ width: b?.width, height: b?.height }).toEqual({ width: at.width, height: at.height });
 });
+
+// ops 12-01 「在desk上右键, 主页面会跳上来」: every menu went up over the main
+// window, which brought it in front of the Desk. A right-click in the Desk —
+// on its own document or on a site on one of its tabs — puts the menu up
+// over the Desk, and the main window stays behind it.
+test("a right-click in it puts its menu up over it, and the main window stays behind", async () => {
+  await openDrawn();
+  await expect.poll(deskShown).toBe(true);
+  // A field to right-click (a menu with something in it), and a site on a tab.
+  await l.page.evaluate((src) => {
+    const d = window.__desk!.document;
+    const field = d.createElement("input");
+    field.id = "field";
+    field.style.cssText = "position:fixed;left:20px;top:20px;width:200px;height:30px";
+    d.body.appendChild(field);
+    const tag = d.createElement("webview");
+    tag.setAttribute("src", src);
+    tag.setAttribute("partition", "persist:mafold-sites");
+    tag.style.cssText = "position:fixed;left:0;top:100px;width:400px;height:300px;display:flex";
+    d.body.appendChild(tag);
+  }, `${origins.api}/site`);
+  await expect
+    .poll(() => l.app.evaluate(({ webContents }) => webContents.getAllWebContents().some((w) => w.getType() === "webview" && w.getURL().endsWith("/site") && !w.isLoading())))
+    .toBe(true);
+
+  // Where each menu goes up, by window id; no real menu (nothing to dismiss under xvfb).
+  const ids = await l.app.evaluate(({ BaseWindow, BrowserWindow, Menu }) => {
+    const page = (globalThis as unknown as { __mafoldTest: Hooks }).__mafoldTest.deskDrawn()!;
+    const desk = BrowserWindow.fromWebContents(page)!;
+    const main = BaseWindow.getAllWindows().find((w) => !(w instanceof BrowserWindow))!;
+    const seen: (number | null)[] = [];
+    (globalThis as unknown as { __popups: (number | null)[] }).__popups = seen;
+    Menu.prototype.popup = function (o?: Electron.PopupOptions) {
+      seen.push(o?.window?.id ?? null);
+    };
+    desk.focus();
+    return { desk: desk.id, main: main.id };
+  });
+  const popups = () => l.app.evaluate(() => (globalThis as unknown as { __popups: (number | null)[] }).__popups);
+  const rightClick = (which: "desk" | "site", x: number, y: number) =>
+    l.app.evaluate(
+      ({ webContents }, a) => {
+        const page = (globalThis as unknown as { __mafoldTest: Hooks }).__mafoldTest.deskDrawn()!;
+        const w = a.which === "desk" ? page : webContents.getAllWebContents().find((c) => c.getType() === "webview" && c.hostWebContents === page)!;
+        // A site's own is sealed against the page (sites.ts): the original.
+        const send = Object.getPrototypeOf(w).sendInputEvent.bind(w) as Electron.WebContents["sendInputEvent"];
+        const ev = { x: a.x, y: a.y, button: "right" as const, clickCount: 1 };
+        send({ type: "mouseMove", x: a.x, y: a.y });
+        send({ ...ev, type: "mouseDown" });
+        send({ ...ev, type: "mouseUp" });
+      },
+      { which, x, y },
+    );
+  const focused = () => l.app.evaluate(({ BaseWindow }) => BaseWindow.getFocusedWindow()?.id ?? null);
+  const before = await focused();
+
+  await rightClick("desk", 60, 35);
+  await expect.poll(popups).toEqual([ids.desk]);
+  await rightClick("site", 40, 40);
+  await expect.poll(popups).toEqual([ids.desk, ids.desk]);
+  // Nothing on the way raised the main window. (xvfb has no window manager to
+  // say who is in front; where something has focus, it isn't the main window.)
+  const after = await focused();
+  console.log("focused before / after:", before, after, "desk", ids.desk, "main", ids.main);
+  expect(after).not.toBe(ids.main);
+  if (before === ids.desk) expect(after).toBe(ids.desk);
+});

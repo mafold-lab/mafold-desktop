@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  appLinkGrant,
+  appLinkScheme,
+  appName,
+  decideAppLink,
   decideNavigation,
   decideSiteNavigation,
   decideWindowOpen,
@@ -121,13 +125,22 @@ describe("decideWindowOpen, with the page taking links as tabs", () => {
 });
 
 describe("a site on a tab", () => {
-  it("goes anywhere on the web, leaves mailto and tel to the system, and launches nothing", () => {
+  it("goes anywhere on the web, leaves mailto and tel to the system, asks before another program, and launches nothing else", () => {
     expect(decideSiteNavigation("https://example.com/a")).toBe("allow");
     expect(decideSiteNavigation("http://example.com/a")).toBe("allow");
     expect(decideSiteNavigation("about:blank")).toBe("allow");
     expect(decideSiteNavigation("mailto:a@b.c")).toBe("external");
     expect(decideSiteNavigation("tel:+1")).toBe("external");
-    for (const u of ["file:///etc/passwd", "vscode://x", "mafold://link", "javascript:alert(1)", "nonsense"]) expect(decideSiteNavigation(u), u).toBe("deny");
+    expect(decideSiteNavigation("vscode://file/x")).toBe("app");
+    expect(decideSiteNavigation("tg://resolve?domain=mafold")).toBe("app");
+    for (const u of ["file:///etc/passwd", "mafold://link", "javascript:alert(1)", "data:text/html,x", "nonsense"]) expect(decideSiteNavigation(u), u).toBe("deny");
+  });
+
+  it("a popup to another program is asked about too, but only from a site", () => {
+    const way = { disposition: "foreground-tab", features: "", frameName: "", site: true, tabs: true };
+    expect(decideWindowOpen("zoommtg://zoom.us/join?confno=1", "https://zoom.us/", o, way)).toBe("app");
+    expect(decideWindowOpen("zoommtg://zoom.us/join?confno=1", "https://mafold.com/app", o, { ...way, site: false })).toBe("deny");
+    expect(decideWindowOpen("javascript:alert(1)", "", o, way)).toBe("deny");
   });
 
   it("may stand only on our page, in the sites' own partition, showing the web", () => {
@@ -270,5 +283,80 @@ describe("permissionAllowed", () => {
   });
   it("lets any frame write the clipboard (webview mini-apps declare clipboard-write)", () => {
     expect(ask("clipboard-sanitized-write", { requestingOrigin: "https://app.example.com", isMainFrame: false })).toBe(true);
+  });
+});
+
+describe("a site's link to another program (Chrome's \"Open Telegram?\")", () => {
+  it("names the scheme of a link to a program", () => {
+    expect(appLinkScheme("tg://resolve?domain=mafold")).toBe("tg");
+    expect(appLinkScheme("zoommtg://zoom.us/join?confno=1")).toBe("zoommtg");
+    expect(appLinkScheme("SLACK://open")).toBe("slack");
+    expect(appLinkScheme("vscode://file/x")).toBe("vscode");
+    expect(appLinkScheme("ms-teams:/l/meetup-join/x")).toBe("ms-teams");
+    expect(appLinkScheme("web+coffee:x")).toBe("web+coffee");
+  });
+
+  it("never for the web, mail and phone: they go as they did", () => {
+    for (const u of ["https://t.me/x", "http://t.me/x", "mailto:a@b.c", "tel:+1"]) expect(appLinkScheme(u), u).toBeNull();
+  });
+
+  it("never for what nothing should open: files, script, the browser's insides, Mafold's own", () => {
+    for (const u of [
+      "file:///etc/passwd",
+      "filesystem:https://a.example/temporary/x",
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      "vbscript:x",
+      "data:text/html,<b>x</b>",
+      "blob:https://a.example/1-2",
+      "about:blank",
+      "chrome://settings",
+      "chrome-extension://abc/x",
+      "devtools://devtools/x",
+      "view-source:https://a.example/",
+      "mafold://link",
+      "mafold-desk://x",
+      "ms-msdt:/id x",
+      "search-ms:query=x",
+      "shell:startup",
+      "ws://a.example/",
+      "C:\\Windows\\system32\\calc.exe",
+      "not a url",
+      "",
+    ]) expect(appLinkScheme(u), u).toBeNull();
+  });
+
+  it("keeps Always allow as one word per scheme among the site's answers", () => {
+    expect(appLinkGrant("tg")).toBe("app:tg");
+    expect(appLinkGrant("tg")).not.toBe(appLinkGrant("zoommtg"));
+  });
+
+  it("names the program as the person knows it", () => {
+    expect(appName("Telegram")).toBe("Telegram");
+    expect(appName(" Telegram.app ")).toBe("Telegram");
+    expect(appName("Zoom.exe")).toBe("Zoom");
+    expect(appName("")).toBe("");
+    expect(appName("x".repeat(200))).toHaveLength(64);
+  });
+
+  const asked = { site: "https://t.me", app: "Telegram", touched: true, always: false, asker: true };
+
+  it("asks when the person touched a site on the web and the system has a program for it", () => {
+    expect(decideAppLink(asked)).toBe("ask");
+  });
+
+  it("opens without asking where the person said Always allow — still only when touched", () => {
+    expect(decideAppLink({ ...asked, always: true })).toBe("open");
+    expect(decideAppLink({ ...asked, always: true, asker: false })).toBe("open");
+    expect(decideAppLink({ ...asked, always: true, touched: false })).toBe("refuse");
+  });
+
+  it("refuses a site that runs by itself, a link no program takes, a page that can't ask, or no site on the web", () => {
+    expect(decideAppLink({ ...asked, touched: false })).toBe("refuse");
+    expect(decideAppLink({ ...asked, app: "" })).toBe("refuse");
+    expect(decideAppLink({ ...asked, asker: false })).toBe("refuse");
+    expect(decideAppLink({ ...asked, site: null })).toBe("refuse");
+    expect(decideAppLink({ ...asked, site: "null" })).toBe("refuse");
+    expect(decideAppLink({ ...asked, site: "file:///x" })).toBe("refuse");
   });
 });
