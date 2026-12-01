@@ -318,7 +318,9 @@ if (!app.requestSingleInstanceLock()) {
         openChatWindow: (conv: string, at?: { x: number; y: number }) => chats.show({ conv }, at),
         // The Desk's window (deskWindow.ts): open or not, and what its page listens to.
         deskOpen: () => desk.isOpen(),
+        deskShown: () => desk.isShown(),
         deskPage: () => desk.page,
+        deskDrawn: () => desk.drawnPage,
         deskSubscribed: (name: HostEventName) => desk.isSubscribed(name),
       };
     }

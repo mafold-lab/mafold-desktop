@@ -199,7 +199,8 @@ export class Shell {
    *  in that profile. A page that doesn't listen for the profile's links (an
    *  older web) gets it as a plain link: a tab of the sites' own, signed in
    *  nowhere, rather than none. A site on the Desk's own window (deskWindow.ts)
-   *  opens its link there, by the same rules. */
+   *  opens its link there, by the same rules; on the Desk the main page draws,
+   *  it comes here, and the page sends it to the Desk. */
   openTab(url: string, from: WebContents): void {
     const site = siteSessionOf(from.session);
     const desk = from.getType() === "webview" && from.hostWebContents && this.desk?.owns(from.hostWebContents) ? this.desk : null;
@@ -214,7 +215,7 @@ export class Shell {
   /** A site's shortcut (sites.ts): to the page whose tab it is. */
   siteCommand(from: WebContents, cmd: string): void {
     const host = from.hostWebContents;
-    if (host && this.desk?.owns(host)) this.desk.emit("command", cmd);
+    if (host && this.desk?.hosts(host)) this.desk.command(cmd);
     else this.emit("command", cmd);
   }
 

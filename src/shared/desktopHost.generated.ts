@@ -173,6 +173,27 @@ export const HOST_CAPS = [
   // tabs and their sites, and `closeDesk` closes it (its red light, its last
   // tab). A link a site there opens comes to it, not to the main window.
   "desk-window",
+  // `desk-drawn` — the Desk drawn by the main page (flag desk, ops 12-01
+  // 「我想要秒开」): instead of `openDesk` loading the app again in a window
+  // of its own, the main page opens that window itself —
+  // `window.open("about:blank", DESK_FRAME)`, once — and draws the Desk into
+  // its document: no second app, no sign-in, no socket, the window is up in
+  // the time it takes to make one. That document has no host of its own: the
+  // main page speaks for it. `deskControl` shows the window or works its
+  // lights; `on("desk-window")` says it went full screen and back; a shortcut
+  // pressed on one of its sites comes on `on("desk-command")`, and a link one
+  // of them opens comes on `open-link` as any other (the page sends it to the
+  // Desk). Its sites are `<webview>`s of that document. Where the shell has
+  // both, the page uses this one; `desk-window` stays for an older page.
+  // The window is made out of sight (ops 12-01「同进程的第二个窗口 这个窗口可
+  // 以空渲染」): the page opens it ahead, empty, and `deskControl("show")`
+  // brings it up with its first tab already in it. Closing it puts it away
+  // rather than ending it — `deskControl("hide")` from its red light or last
+  // tab; its close button, ⌘W or Alt+F4 the shell hides and says so on
+  // `on("desk-window")` — and the page empties it, so the next open is only
+  // showing a window. A reload of the main page, signing out
+  // (`deskControl("close")`) and quitting end it.
+  "desk-drawn",
   // `download-files` — a Download the page handed over to save
   // (mafold-web lib/statusIsland.ts) can show where it went: `downloads.saved`
   // turns the hand-over's `blob:` link into a token once the file is in, and
@@ -208,6 +229,17 @@ export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links",
 export type DeskOpen =
   | { kind: "site"; url: string; incognito?: true; profile?: { id: string; name: string } }
   | { kind: "file"; file: Record<string, unknown> };
+
+/** The frame name the main page opens the drawn Desk's window under
+ *  (`desk-drawn`): the one `window.open` from it the shell lets through as a
+ *  window of the app's own. */
+export const DESK_FRAME = "mafold-desk";
+
+/** What `deskControl` does to the drawn Desk's window (`desk-drawn`): bring it
+ *  up, put it away (kept, out of sight, for the next open), end it, or what
+ *  its lights do. */
+export type DeskAction = "show" | "hide" | "close" | "minimize" | "zoom" | "fullscreen";
+export const DESK_ACTIONS: readonly DeskAction[] = ["show", "hide", "close", "minimize", "zoom", "fullscreen"];
 
 /** The most one `DeskOpen` carries, as JSON: a chat's pictures and clips are
  *  its media tab's strip, a few hundred lines at most. */
@@ -290,7 +322,7 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold" | "desk-open";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command";
 
 /** A box in the page, CSS px from the top-left of its viewport (`chat-window-fold`). */
 export interface PageRect {
@@ -474,6 +506,9 @@ export interface HostUpdate {
  *  macOS hides the window's chrome, and the page hides its lights with it. */
 export interface WindowState {
   fullscreen: boolean;
+  /** `desk-window` only: the shell put the drawn Desk's window away (its
+   *  close button, ⌘W, Alt+F4) — the page empties it. */
+  hidden?: boolean;
 }
 
 export type WindowAction =
@@ -984,6 +1019,8 @@ export interface MafoldHost {
   openDesk?(open: DeskOpen): void;
   /** `desk-window` only: from the Desk's own window, it goes. */
   closeDesk?(): void;
+  /** `desk-drawn` only: see the cap. Nothing when the Desk's window isn't open. */
+  deskControl?(action: DeskAction): void;
   /** Open `authorizeUrl` in the system browser and resolve with what the
    *  provider sent back to `/app/link/callback`. `state` must carry
    *  `DESKTOP_STATE_PREFIX` — that prefix is how the callback page, running in
@@ -1027,6 +1064,11 @@ export interface MafoldHost {
   on(ev: "chat-window-fold", cb: (convId: string) => void): () => void;
   /** `desk-window`, in the Desk's own window: one more thing for it. */
   on(ev: "desk-open", cb: (open: DeskOpen) => void): () => void;
+  /** `desk-drawn`: the drawn Desk's window went full screen, came back, or
+   *  was put away (`hidden`). */
+  on(ev: "desk-window", cb: (s: WindowState) => void): () => void;
+  /** `desk-drawn`: a shortcut pressed on one of the drawn Desk's sites. */
+  on(ev: "desk-command", cb: (cmd: HostCommand) => void): () => void;
   /** The page is (true) / is no longer (false) drawing the window's lights;
    *  the shell hides / shows the system's own accordingly. */
   setWindowControls(drawn: boolean): void;
@@ -1264,6 +1306,7 @@ export const IPC = {
   foldChatWindowTo: "mafold-host:fold-chat-window-to",
   openDesk: "mafold-host:open-desk",
   closeDesk: "mafold-host:close-desk",
+  deskControl: "mafold-host:desk-control",
   downloadsSaved: "mafold-host:downloads-saved",
   downloadsExists: "mafold-host:downloads-exists",
   downloadsShow: "mafold-host:downloads-show",

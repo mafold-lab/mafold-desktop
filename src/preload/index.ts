@@ -27,6 +27,7 @@ import {
   type DaemonDisableResult,
   type DaemonEnableResult,
   type DaemonStatus,
+  type DeskAction,
   type DeskOpen,
   type DiagnoseResult,
   type HostCap,
@@ -123,6 +124,7 @@ if (webOrigin && window.location.origin === webOrigin) {
           closeDesk: () => ipcRenderer.send(IPC.closeDesk),
         }
       : null),
+    ...(caps.includes("desk-drawn") ? { deskControl: (action: DeskAction) => ipcRenderer.send(IPC.deskControl, action) } : null),
     clearSiteData: (): Promise<boolean> => ipcRenderer.invoke(IPC.siteDataClear),
     ...(caps.includes("site-agent")
       ? {
@@ -200,7 +202,7 @@ if (webOrigin && window.location.origin === webOrigin) {
           }
         });
       }
-      if (name === "command") return subscribe(name, (p) => typeof p === "string" && (cb as (c: HostCommand) => void)(p as HostCommand));
+      if (name === "command" || name === "desk-command") return subscribe(name, (p) => typeof p === "string" && (cb as (c: HostCommand) => void)(p as HostCommand));
       if (name === "resume" || name === "share") return subscribe(name, () => (cb as () => void)());
       if (name === "daemon") {
         return subscribe(name, (p) => {
@@ -212,8 +214,8 @@ if (webOrigin && window.location.origin === webOrigin) {
           }
         });
       }
-      if (name === "window") {
-        return subscribe(name, (p) => (cb as unknown as (s: WindowState) => void)({ fullscreen: p === "fullscreen" }));
+      if (name === "window" || name === "desk-window") {
+        return subscribe(name, (p) => (cb as unknown as (s: WindowState) => void)(p === "hidden" ? { fullscreen: false, hidden: true } : { fullscreen: p === "fullscreen" }));
       }
       if (name === "notify-permission") {
         return subscribe(name, (p) => {

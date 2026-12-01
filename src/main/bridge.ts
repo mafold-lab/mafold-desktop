@@ -19,7 +19,7 @@ import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskOpen, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskOpen, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readWindowCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
@@ -176,6 +176,12 @@ export function registerBridge(
   });
   ipcMain.on(IPC.closeDesk, (e) => {
     if (fromOurPage(shell, e) || fromDesk(shell, e)) shell.desk?.close();
+  });
+  // The Desk the main page draws (`desk-drawn`): only that page speaks for it.
+  ipcMain.on(IPC.deskControl, (e, action) => {
+    if (!fromOurPage(shell, e)) return;
+    const a = readDeskAction(action);
+    if (a) shell.desk?.control(a);
   });
 
   handle<boolean>(IPC.siteDataClear, () => clearSiteData(), false);
