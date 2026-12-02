@@ -29,35 +29,62 @@ test.afterEach(async () => {
   await l.app.close();
 });
 
-/** The renderers alive now, by pid. */
-const renderers = () => l.app.evaluate(({ app }) => app.getAppMetrics().filter((m) => m.type === "Tab").map((m) => m.pid));
+/** The processes alive now, by pid. */
+const alive = () => l.app.evaluate(({ app }) => app.getAppMetrics().map((m) => m.pid));
+
+/** The renderer each of the page's frames named `sb…` runs in, by name, and the
+ *  page's own. By the frames, not by counting new renderers: Chromium may start
+ *  a spare renderer of its own at any moment (macOS CI, 12-02: 4 new for 3). */
+const framePids = () =>
+  l.app.evaluate(({ webContents }) => {
+    const sb: Record<string, number> = {};
+    let page = 0;
+    for (const w of webContents.getAllWebContents()) {
+      const named = w.mainFrame.framesInSubtree.filter((f) => /^sb\d$/.test(f.name));
+      if (!named.length) continue;
+      page = w.mainFrame.osProcessId;
+      for (const f of named) sb[f.name] = f.osProcessId;
+    }
+    return { page, sb };
+  });
 
 test("a sandboxed frame has a renderer of its own, and it ends with the frame", async () => {
-  const before = new Set(await renderers());
   // The way HtmlFrame mounts a card: srcdoc, scripts, no same-origin.
   await l.page.evaluate(() => {
     for (const id of ["sb1", "sb2", "sb3"]) {
       const f = document.createElement("iframe");
       f.id = id;
+      f.name = id;
       f.sandbox.add("allow-scripts");
       f.srcdoc = `<script>window.kept = new Array(1e5).fill("${id}")</script>${id}`;
       document.body.append(f);
     }
   });
-  await expect.poll(async () => (await renderers()).filter((p) => !before.has(p)).length, { timeout: 15_000 }).toBe(3);
-  const three = (await renderers()).filter((p) => !before.has(p));
+  // Three frames, three renderers, none of them the page's.
+  await expect
+    .poll(
+      async () => {
+        const { page, sb } = await framePids();
+        const pids = Object.values(sb);
+        return pids.length === 3 && new Set(pids).size === 3 && !pids.includes(page) && !pids.includes(0);
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  const { sb } = await framePids();
 
   await l.page.evaluate(() => {
     document.getElementById("sb1")!.remove();
     document.getElementById("sb2")!.remove();
   });
+  // Theirs end with them; the one left keeps its own.
   await expect
     .poll(
       async () => {
-        const alive = new Set(await renderers());
-        return three.filter((p) => alive.has(p)).length;
+        const now = new Set(await alive());
+        return [sb.sb1, sb.sb2, sb.sb3].map((p) => now.has(p));
       },
       { timeout: 15_000 },
     )
-    .toBe(1);
+    .toEqual([false, false, true]);
 });

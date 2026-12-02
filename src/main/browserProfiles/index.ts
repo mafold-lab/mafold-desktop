@@ -1,10 +1,12 @@
 // The person's Chrome and Safari logins, brought into Mafold's browser (cap
-// `browser-profiles`, macOS; Settings ▸ Connections ▸ Browsers). Each profile
-// gets a session of its own (`profilePartition`), guarded as the sites' own is
-// (sites.ts `guardProfile`); a site tab in it is signed in where the profile
-// was. Bringing them in copies the cookies as they are then, on this computer
-// only: nothing is sent anywhere, and the browsers' own files are only ever
-// read, from a copy.
+// `browser-profiles`, macOS; Settings ▸ Connections ▸ Browsers), and Mafold's
+// own browser profiles they are brought into (cap `site-profiles`, ops 12-02;
+// profiles.ts keeps them). The default profile is the sites' own session; one
+// made here gets a session of its own (`profilePartition`), guarded as the
+// sites' own is (sites.ts `guardProfile`). A browser profile can go into any
+// of them, and a site tab there is signed in where it was. Bringing it in
+// copies the cookies as they are then, on this computer only: nothing is sent
+// anywhere, and the browsers' own files are only ever read, from a copy.
 //
 // After that a profile stays in step with its browser by itself (ops 11-18
 // "Build it, always on"): its cookie file is watched, and what changed there
@@ -30,17 +32,23 @@ import type { Shell } from "../shell";
 import { hasProfileSession } from "../siteSessions";
 import { forgetProfile, guardProfile } from "../sites";
 import {
+  DEFAULT_PROFILE,
   profilePartition,
+  sessionOfProfile,
   type BrowserError,
   type BrowserImportResult,
+  type BrowserKind,
   type BrowserProfile,
   type BrowserSitesResult,
+  type ProfilePin,
+  type SiteProfileInfo,
 } from "../../shared/desktopHost.generated";
 import { chromeHosts, chromePassword, KeychainRefused, listChromeProfiles, readChromeCookies, type ChromeProfile } from "./chrome";
 import { chromeKey, cookieUrl, expired, groupSites, ofSites, registrableDomain, setDetails, type BrowserCookie } from "./cookies";
 import { listSafariProfiles, noAccess, readSafariCookies, type SafariProfile } from "./safari";
+import { importKey, SiteProfileStore } from "./profiles";
 import { ProfileStore, type Imported } from "./store";
-import { copiesOf, CopyStore, mergeCopies, nextRun, planSync } from "./sync";
+import { copiesOf, CopyStore, heldPlace, mergeCopies, nextRun, planSync } from "./sync";
 
 /** System Settings ▸ Privacy & Security ▸ Full Disk Access. */
 export const FULL_DISK_ACCESS = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
@@ -58,17 +66,41 @@ const SWEEP_MS = 10 * 60_000;
  *  connection's label: macOS adds `.local`, which says nothing to a person. */
 const machineName = (): string => hostname().replace(/\.local\.?$/i, "") || "Mac";
 
+/** A cookie a session holds, as the browsers write theirs: what `setDetails`
+ *  takes, so one session's can be set in another. */
+function asBrowserCookie(c: Electron.Cookie): BrowserCookie {
+  const bare = (c.domain ?? "").replace(/^\./, "");
+  return {
+    host: c.hostOnly ? bare : `.${bare}`,
+    name: c.name,
+    value: c.value,
+    path: c.path ?? "/",
+    secure: c.secure === true,
+    httpOnly: c.httpOnly === true,
+    sameSite: c.sameSite ?? "unspecified",
+    ...(c.expirationDate !== undefined ? { expires: c.expirationDate } : null),
+  };
+}
+
+const sitesHeld = async (ses: Electron.Session): Promise<number> => groupSites((await ses.cookies.get({})).map((c) => ({ host: c.domain ?? "", cookies: 1 }))).length;
+
 export class BrowserProfiles {
-  private readonly store: ProfileStore;
+  /** Before profiles: each browser profile brought in, a session of its own. */
+  private readonly old: ProfileStore;
+  readonly profiles: SiteProfileStore;
   private readonly copies: CopyStore;
   /** Chrome's key, sealed with safeStorage. */
   private readonly keyFile: string;
+  // Everything below is by import (`importKey`): a browser profile brought
+  // into one of Mafold's.
   private readonly importing = new Set<string>();
-  /** Syncs under way, by profile: an import or a forget waits for its own. */
+  /** Syncs under way: an import or a forget waits for its own. */
   private readonly syncing = new Map<string, Promise<void>>();
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly lastStart = new Map<string, number>();
+  /** The merge of the old sessions into the default, once. */
+  private readonly ready: Promise<void>;
   /** Chrome's cookie key, once the Keychain (or the sealed copy) gave it. A
    *  refusal isn't kept: the next import asks again. */
   private key: Promise<Buffer> | null = null;
@@ -78,27 +110,80 @@ export class BrowserProfiles {
     private readonly home = homedir(),
   ) {
     const data = app.getPath("userData");
-    this.store = new ProfileStore(join(data, "browser-profiles.json"));
+    this.old = new ProfileStore(join(data, "browser-profiles.json"));
+    this.profiles = new SiteProfileStore(join(data, "site-profiles.json"));
     this.copies = new CopyStore(join(data, "browser-profiles", "copies"));
     this.keyFile = join(data, "browser-profiles", "chrome-key");
-    // Tabs come back with the page: every profile brought in before has its
-    // guards before the page can ask for one.
-    for (const id of this.store.ids()) guardProfile(shell, id);
+    // Tabs come back with the page: every profile made before has its guards
+    // before the page can ask for one.
+    for (const id of this.profiles.made()) guardProfile(shell, id);
+    this.ready = this.merge().catch((err: unknown) => log("browser profiles not merged:", String(err)));
     setTimeout(() => {
-      for (const id of this.store.ids()) this.follow(id);
-      setInterval(() => {
-        for (const id of this.store.ids()) this.schedule(id);
-      }, SWEEP_MS);
+      void this.ready.then(() => {
+        for (const i of this.profiles.allImports()) this.follow(i.profile, i.source);
+        setInterval(() => {
+          for (const i of this.profiles.allImports()) this.schedule(importKey(i.profile, i.source));
+        }, SWEEP_MS);
+      });
     }, FIRST_SYNC_MS);
   }
 
-  /** `partition` is a profile the person brought in, and its session is guarded. */
+  /** `partition` is a profile made here, and its session is guarded. */
   imported(partition: string): boolean {
-    return hasProfileSession(partition) && this.store.ids().some((id) => profilePartition(id) === partition);
+    return hasProfileSession(partition) && this.profiles.made().some((id) => profilePartition(id) === partition);
   }
 
-  /** Every profile on this computer, with what was brought in of it. */
+  private session(profile: string): Electron.Session {
+    return electronSession.fromPartition(sessionOfProfile(profile));
+  }
+
+  // ── the old sessions, merged into the default (ops 12-02 "Merge into opsdu") ──
+
+  /** Each browser profile brought in before profiles had a session of its
+   *  own. Its logins move into the default profile's, once: what the default
+   *  already holds in the same place stays (a sign-in made here is the
+   *  person's own), the rest comes over, and the import goes on as the
+   *  default's, kept in step as before, with nothing asked of the Keychain. */
+  private async merge(): Promise<void> {
+    if (this.profiles.merged) return;
+    const to = this.session(DEFAULT_PROFILE);
+    for (const id of this.old.ids()) {
+      const was = this.old.get(id);
+      if (!was) continue;
+      const from = electronSession.fromPartition(profilePartition(id));
+      const here = new Set((await to.cookies.get({})).map(heldPlace));
+      let set = 0;
+      let kept = 0;
+      for (const c of await from.cookies.get({})) {
+        if (here.has(heldPlace(c))) {
+          kept += 1;
+          continue;
+        }
+        try {
+          await to.cookies.set(setDetails(asBrowserCookie(c)));
+          set += 1;
+        } catch {
+          // One Chromium won't take costs only itself, as on an import.
+        }
+      }
+      await to.cookies.flushStore();
+      const copies = this.copies.get(id);
+      if (copies) this.copies.set(importKey(DEFAULT_PROFILE, id), copies);
+      this.profiles.setImport(DEFAULT_PROFILE, id, { ...was, imported_sites: groupSites((await from.cookies.get({})).map((c) => ({ host: c.domain ?? "", cookies: 1 }))).length });
+      await forgetProfile(id);
+      this.copies.delete(id);
+      this.old.delete(id);
+      log(`browser profile ${id}: merged into the default profile, ${set} cookies in, ${kept} already there`);
+    }
+    this.profiles.markMerged();
+  }
+
+  // ── the browsers' profiles ───────────────────────────────────────────────
+
+  /** Every Chrome and Safari profile on this computer, with what the default
+   *  profile holds of it (`browsers.list`). */
   async list(): Promise<BrowserProfile[]> {
+    await this.ready;
     const now = nowSeconds();
     const machine = machineName();
     const out: BrowserProfile[] = [];
@@ -129,7 +214,7 @@ export class BrowserProfiles {
   }
 
   private withImport(p: BrowserProfile): BrowserProfile {
-    const i = this.store.get(p.id);
+    const i = this.profiles.imported(DEFAULT_PROFILE, p.id);
     return i ? { ...p, imported_at: i.imported_at, imported_sites: i.imported_sites, ...(i.synced_at ? { synced_at: i.synced_at } : null) } : p;
   }
 
@@ -149,25 +234,95 @@ export class BrowserProfiles {
     }
   }
 
-  /** Bring a profile's logins in: every site, or only `sites`. Again is a
-   *  re-import: what the session held of those sites goes first, so a login
-   *  signed out of in the browser since is signed out here too. */
-  async import(id: string, sites?: string[]): Promise<BrowserImportResult> {
-    if (this.importing.has(id)) return { ok: false, error: "busy" };
-    this.importing.add(id);
+  // ── Mafold's profiles ────────────────────────────────────────────────────
+
+  /** Every profile, the default first, with what each holds and its pins. */
+  async profileList(): Promise<SiteProfileInfo[]> {
+    await this.ready;
+    const names = new Map<string, { browser: BrowserKind; name: string }>();
+    for (const p of listChromeProfiles(this.home)) names.set(`chrome:${p.dir}`, { browser: "chrome", name: p.name });
+    for (const p of (await listSafariProfiles(this.home)).profiles) names.set(`safari:${p.key}`, { browser: "safari", name: p.name });
+    return this.profiles.list().map((p) => ({
+      id: p.id,
+      name: p.name,
+      pins: p.pins,
+      imports: this.profiles.importsOf(p.id).map(({ profile: _p, source, ...i }) => {
+        const seen = names.get(source);
+        const browser: BrowserKind = seen?.browser ?? (source.startsWith("safari:") ? "safari" : "chrome");
+        return { source, browser, name: seen?.name ?? source.slice(source.indexOf(":") + 1), ...i };
+      }),
+    }));
+  }
+
+  async create(name: string): Promise<SiteProfileInfo | null> {
+    await this.ready;
+    const p = this.profiles.create(name);
+    if (!p) return null;
+    // Guarded before any tab may show it.
+    guardProfile(this.shell, p.id);
+    log(`site profile ${p.id} made`);
+    return { ...p, imports: [] };
+  }
+
+  rename(id: string, name: string): boolean {
+    return this.profiles.rename(id, name);
+  }
+
+  /** A profile made here, gone: what it brought in stops, and its session,
+   *  its sites' permissions and its pins go with it. */
+  async remove(id: string): Promise<boolean> {
+    await this.ready;
+    if (id === DEFAULT_PROFILE || !this.profiles.has(id)) return false;
+    const imports = this.profiles.importsOf(id);
+    if (imports.some((i) => this.importing.has(importKey(id, i.source)))) return false;
+    for (const i of imports) {
+      const k = importKey(id, i.source);
+      this.unfollow(k);
+      await this.syncing.get(k);
+      this.copies.delete(k);
+    }
+    await forgetProfile(id);
+    this.profiles.remove(id);
+    this.dropKeyIfUnused();
+    log(`site profile ${id} deleted`);
+    return true;
+  }
+
+  setPins(id: string, pins: ProfilePin[]): boolean {
+    return this.profiles.setPins(id, pins);
+  }
+
+  // ── bringing a browser profile in ────────────────────────────────────────
+
+  /** `browsers.import`: into the default profile. */
+  import(source: string, sites?: string[]): Promise<BrowserImportResult> {
+    return this.importInto(DEFAULT_PROFILE, source, sites);
+  }
+
+  /** Bring a browser profile's logins into one of Mafold's: every site, or
+   *  only `sites`. Again is a re-import: what came from it before and hasn't
+   *  changed here since goes first, so a login signed out of in the browser
+   *  is signed out here too, and what the profile holds of its own stays. */
+  async importInto(profile: string, source: string, sites?: string[]): Promise<BrowserImportResult> {
+    await this.ready;
+    if (!this.profiles.has(profile)) return { ok: false, error: "failed", detail: "no such profile" };
+    const k = importKey(profile, source);
+    if (this.importing.has(k)) return { ok: false, error: "busy" };
+    this.importing.add(k);
     try {
-      await this.syncing.get(id);
-      return await this.bringIn(id, sites);
+      await this.syncing.get(k);
+      return await this.bringIn(profile, source, sites);
     } catch (err) {
       return failure(err, "import");
     } finally {
-      this.importing.delete(id);
+      this.importing.delete(k);
     }
   }
 
-  private async bringIn(id: string, only?: string[]): Promise<BrowserImportResult> {
-    const found = await this.find(id);
+  private async bringIn(profile: string, source: string, only?: string[]): Promise<BrowserImportResult> {
+    const found = await this.find(source);
     if (!found) return { ok: false, error: "gone" };
+    const k = importKey(profile, source);
     const now = nowSeconds();
     const want = only ? new Set(only.map((s) => s.toLowerCase())) : undefined;
 
@@ -189,15 +344,14 @@ export class BrowserProfiles {
     const cookies = ofSites(read.filter((c) => !expired(c, now)), want);
 
     // Guarded before it holds anything, and before any tab may show it.
-    guardProfile(this.shell, id);
-    const ses = electronSession.fromPartition(profilePartition(id));
-    if (!want) await ses.clearStorageData({ storages: ["cookies"] });
-    else {
-      for (const c of await ses.cookies.get({})) {
-        const host = c.domain ?? "";
-        if (!want.has(registrableDomain(host))) continue;
-        await ses.cookies.remove(cookieUrl(host, c.path ?? "/", c.secure === true), c.name).catch(() => {});
-      }
+    if (profile !== DEFAULT_PROFILE) guardProfile(this.shell, profile);
+    const ses = this.session(profile);
+    // What came from it last time, of the sites asked for, and still as it
+    // came: out first. The profile's own sign-ins, and other imports', stay.
+    const last = this.copies.get(k) ?? {};
+    const mine = want ? Object.fromEntries(Object.entries(last).filter(([site]) => want.has(site))) : last;
+    for (const h of planSync([], await ses.cookies.get({}), mine).remove) {
+      await ses.cookies.remove(cookieUrl(h.domain ?? "", h.path ?? "/", h.secure === true), h.name).catch(() => {});
     }
 
     // One cookie Chromium won't take (a name it finds invalid, a domain that
@@ -216,82 +370,84 @@ export class BrowserProfiles {
     }
     await ses.cookies.flushStore();
 
-    // What the session holds now, all imports of it together: a re-import of
-    // a few sites leaves the others it had.
-    const held = groupSites((await ses.cookies.get({})).map((c) => ({ host: c.domain ?? "", cookies: 1 }))).length;
     const at = nowSeconds();
     // Some sites of a profile brought in whole leaves it whole; of one
     // brought in for some, adds to them.
-    const before = this.store.get(id);
+    const before = this.profiles.imported(profile, source);
     const sites = !want ? undefined : before && !before.sites ? undefined : [...new Set([...(before?.sites ?? []), ...want])].sort();
-    this.store.set(id, { imported_at: at, imported_sites: held, ...(sites ? { sites } : null), synced_at: at });
-    this.copies.set(id, mergeCopies(this.copies.get(id) ?? {}, copiesOf(cookies), want));
-    this.lastStart.set(id, Date.now());
-    this.follow(id, false);
-    log(`browser profile ${id}: ${set} cookies of ${came.size} sites in, ${refused} refused, ${undecrypted} not decrypted`);
+    const copies = mergeCopies(last, copiesOf(cookies), want);
+    this.profiles.setImport(profile, source, { imported_at: at, imported_sites: Object.keys(copies).length, ...(sites ? { sites } : null), synced_at: at });
+    this.copies.set(k, copies);
+    this.lastStart.set(k, Date.now());
+    this.follow(profile, source, false);
+    log(`browser profile ${source} into ${profile}: ${set} cookies of ${came.size} sites in, ${refused} refused, ${undecrypted} not decrypted (${await sitesHeld(ses)} sites held)`);
     return { ok: true, sites: came.size, cookies: set, at };
   }
 
   // ── keeping in step ───────────────────────────────────────────────────────
 
-  /** Watch a profile's cookie file, and sync it now (`now`) or when it next
-   *  changes. Its folder is watched rather than the file: Chrome and Safari
-   *  replace the file, and a watch on it would end there. */
-  private follow(id: string, now = true): void {
-    if (now) this.schedule(id);
-    if (this.watchers.has(id)) return;
-    void this.find(id).then(
+  /** Watch a browser profile's cookie file for an import, and sync it now
+   *  (`now`) or when it next changes. Its folder is watched rather than the
+   *  file: Chrome and Safari replace the file, and a watch on it would end
+   *  there. */
+  private follow(profile: string, source: string, now = true): void {
+    const k = importKey(profile, source);
+    if (now) this.schedule(k);
+    if (this.watchers.has(k)) return;
+    void this.find(source).then(
       (found) => {
-        if (!found || this.watchers.has(id) || !this.store.get(id)) return;
+        if (!found || this.watchers.has(k) || !this.profiles.imported(profile, source)) return;
         if (found.browser === "safari" && found.blocked) return;
         const file = found.profile.cookies;
         const name = basename(file);
         try {
           const w = watch(dirname(file), (_event, changed) => {
-            if (!changed || String(changed).startsWith(name)) this.schedule(id);
+            if (!changed || String(changed).startsWith(name)) this.schedule(k);
           });
           w.on("error", (err) => {
-            log(`browser profile ${id}: watch ended:`, String(err));
-            this.unfollow(id);
+            log(`browser profile ${k}: watch ended:`, String(err));
+            this.unfollow(k);
           });
-          this.watchers.set(id, w);
+          this.watchers.set(k, w);
         } catch (err) {
-          log(`browser profile ${id}: not watched:`, String(err));
+          log(`browser profile ${k}: not watched:`, String(err));
         }
       },
-      (err: unknown) => log(`browser profile ${id}: not found to watch:`, String(err)),
+      (err: unknown) => log(`browser profile ${k}: not found to watch:`, String(err)),
     );
   }
 
-  private unfollow(id: string): void {
-    this.watchers.get(id)?.close();
-    this.watchers.delete(id);
-    const t = this.timers.get(id);
+  private unfollow(k: string): void {
+    this.watchers.get(k)?.close();
+    this.watchers.delete(k);
+    const t = this.timers.get(k);
     if (t) clearTimeout(t);
-    this.timers.delete(id);
+    this.timers.delete(k);
   }
 
-  /** A sync of `id` soon: one waiting already covers this ask too. */
-  private schedule(id: string): void {
-    if (this.timers.has(id)) return;
-    const wait = nextRun(Date.now(), this.lastStart.get(id)) - Date.now();
+  /** A sync of import `k` soon: one waiting already covers this ask too. */
+  private schedule(k: string): void {
+    if (this.timers.has(k)) return;
+    const wait = nextRun(Date.now(), this.lastStart.get(k)) - Date.now();
     this.timers.set(
-      id,
+      k,
       setTimeout(() => {
-        this.timers.delete(id);
-        if (this.importing.has(id) || this.syncing.has(id)) return this.schedule(id);
-        const run = this.sync(id).finally(() => this.syncing.delete(id));
-        this.syncing.set(id, run);
+        this.timers.delete(k);
+        if (this.importing.has(k) || this.syncing.has(k)) return this.schedule(k);
+        const run = this.sync(k).finally(() => this.syncing.delete(k));
+        this.syncing.set(k, run);
       }, wait),
     );
   }
 
-  private async sync(id: string): Promise<void> {
-    const imported = this.store.get(id);
+  private async sync(k: string): Promise<void> {
+    const at = k.indexOf(">");
+    const [profile, source] = [k.slice(0, at), k.slice(at + 1)];
+    const imported = this.profiles.imported(profile, source);
     if (!imported) return;
-    this.lastStart.set(id, Date.now());
+    this.lastStart.set(k, Date.now());
     try {
-      const found = await this.find(id);
+      const found = await this.find(source);
       if (!found) return;
       const now = nowSeconds();
       let read: BrowserCookie[];
@@ -300,7 +456,7 @@ export class BrowserProfiles {
         if (!key) return; // never asks: the next import will
         const r = await readChromeCookies(found.profile.cookies, key, now);
         if (!r.cookies.length && r.skipped) {
-          log(`browser profile ${id}: the kept key opens nothing; syncing waits for the next import`);
+          log(`browser profile ${k}: the kept key opens nothing; syncing waits for the next import`);
           this.dropKey();
           return;
         }
@@ -309,15 +465,16 @@ export class BrowserProfiles {
         if (found.blocked) return;
         read = await readSafariCookies(found.profile.cookies);
       }
-      await this.apply(id, imported, ofSites(read.filter((c) => !expired(c, now)), imported.sites ? new Set(imported.sites) : undefined));
+      await this.apply(profile, source, imported, ofSites(read.filter((c) => !expired(c, now)), imported.sites ? new Set(imported.sites) : undefined));
     } catch (err) {
-      log(`browser profile ${id}: sync failed:`, String(err));
+      log(`browser profile ${k}: sync failed:`, String(err));
     }
   }
 
-  private async apply(id: string, imported: Imported, cookies: BrowserCookie[]): Promise<void> {
-    const ses = electronSession.fromPartition(profilePartition(id));
-    const plan = planSync(cookies, await ses.cookies.get({}), this.copies.get(id) ?? {});
+  private async apply(profile: string, source: string, imported: Imported, cookies: BrowserCookie[]): Promise<void> {
+    const k = importKey(profile, source);
+    const ses = this.session(profile);
+    const plan = planSync(cookies, await ses.cookies.get({}), this.copies.get(k) ?? {});
     let set = 0;
     let refused = 0;
     for (const c of plan.set) {
@@ -334,32 +491,46 @@ export class BrowserProfiles {
     let held = imported.imported_sites;
     if (plan.set.length || plan.remove.length) {
       await ses.cookies.flushStore();
-      this.copies.set(id, plan.copies);
-      held = groupSites((await ses.cookies.get({})).map((c) => ({ host: c.domain ?? "", cookies: 1 }))).length;
-      log(`browser profile ${id}: synced, ${set} cookies in, ${refused} refused, ${plan.remove.length} out`);
+      this.copies.set(k, plan.copies);
+      held = Object.keys(plan.copies).length;
+      log(`browser profile ${k}: synced, ${set} cookies in, ${refused} refused, ${plan.remove.length} out`);
     }
-    // Forgotten meanwhile: nothing to mark.
-    if (this.store.get(id)) this.store.set(id, { ...imported, imported_sites: held, synced_at: nowSeconds() });
+    // Taken out meanwhile: nothing to mark.
+    if (this.profiles.imported(profile, source)) this.profiles.setImport(profile, source, { ...imported, imported_sites: held, synced_at: nowSeconds() });
   }
 
-  /** Forget a profile: what its session holds, what its sites were allowed,
-   *  and that it was brought in, so no tab may show it any more. Not while
+  /** `browsers.forget`: out of the default profile. */
+  forget(source: string): Promise<boolean> {
+    return this.unimport(DEFAULT_PROFILE, source);
+  }
+
+  /** Stop keeping a browser profile in step in one of Mafold's, and take
+   *  out the logins that came from it and are still as they came. Not while
    *  it is being brought in: that would bring it back. */
-  async forget(id: string): Promise<boolean> {
-    if (this.importing.has(id)) return false;
-    this.unfollow(id);
-    await this.syncing.get(id);
-    await forgetProfile(id);
-    this.store.delete(id);
-    this.copies.delete(id);
-    // No Chrome profile left to keep in step: its key isn't kept either.
-    if (!this.store.ids().some((p) => p.startsWith("chrome:"))) this.dropKey();
-    log(`browser profile ${id} forgotten`);
+  async unimport(profile: string, source: string): Promise<boolean> {
+    await this.ready;
+    const k = importKey(profile, source);
+    if (this.importing.has(k) || !this.profiles.imported(profile, source)) return false;
+    this.unfollow(k);
+    await this.syncing.get(k);
+    const ses = this.session(profile);
+    const out = planSync([], await ses.cookies.get({}), this.copies.get(k) ?? {}).remove;
+    for (const h of out) await ses.cookies.remove(cookieUrl(h.domain ?? "", h.path ?? "/", h.secure === true), h.name).catch(() => {});
+    await ses.cookies.flushStore();
+    this.profiles.deleteImport(profile, source);
+    this.copies.delete(k);
+    this.dropKeyIfUnused();
+    log(`browser profile ${source} out of ${profile}: ${out.length} cookies out`);
     return true;
   }
 
   openFullDiskAccess(): void {
     this.shell.openSystemSettings(FULL_DISK_ACCESS);
+  }
+
+  /** No Chrome profile left to keep in step: its key isn't kept either. */
+  private dropKeyIfUnused(): void {
+    if (!this.profiles.allImports().some((i) => i.source.startsWith("chrome:"))) this.dropKey();
   }
 
   /** Chrome's key for an import: kept, or asked of the Keychain (and kept). */

@@ -42,8 +42,10 @@ const deskHears = () => l.app.evaluate(() => (globalThis as unknown as { __mafol
 const LINK = { kind: "site", url: "https://example.com/" };
 const PDF = { kind: "file", file: { kind: "file", id: "file:pdf", tag: "", props: {}, page: { name: "deck.pdf", kind: "pdf" } } };
 
-/** Every window but the main one. */
-const others = () => l.app.windows().filter((p) => p !== l.page);
+/** Every window but the main one — and not the main window's loading cover
+ *  (cover.ts), a page of its own until it lifts: taken for the Desk, it closed
+ *  under the test (macOS CI, 12-02 "Target page… has been closed"). */
+const others = () => l.app.windows().filter((p) => p !== l.page && !p.url().startsWith("data:"));
 
 async function deskPage(): Promise<Page> {
   await expect.poll(() => others().length).toBe(1);

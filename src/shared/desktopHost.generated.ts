@@ -131,6 +131,15 @@ export const HOST_CAPS = [
   // is signed in where the profile was; what such a tab opens comes back on
   // `on("open-profile-link")` and stays in the profile.
   "browser-profiles",
+  // `site-profiles` (macOS) — Mafold's own browser profiles (Settings ▸
+  // Connections ▸ Browsers, ops 12-02 「通过profiles来进行管理」): the default
+  // one (`DEFAULT_PROFILE`, the sites' own session, named after the account)
+  // and any made here, each a session of its own. `profiles.import` brings a
+  // Chrome or Safari profile's logins into one of them and keeps them in step;
+  // `setPins` keeps a profile's pinned tabs on this computer, so the Desk
+  // opens with them. With it, `browsers.import`/`forget` act on the default
+  // profile, and a `browser-profiles` id is never a session of its own.
+  "site-profiles",
   // `site-signin` — Sign in with Mafold in Mafold's browser (flag
   // `browserSignIn`, client-shared/browserSignIn.ts): `setSiteSignIn` says
   // which accounts the sites' tabs (`SITE_PARTITION`, and each imported
@@ -240,7 +249,7 @@ export const CHAT_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links",
  *  `notify` as in a conversation's window: the page doesn't turn to Web Push,
  *  and the main window notifies. An agent using a tab, a tab put away, the
  *  sites' sign-in and everything about this computer stay the main window's. */
-export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "open-app", "window-controls", "window-arrange", "window-corners"];
+export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "site-profiles", "open-app", "window-controls", "window-arrange", "window-corners"];
 
 /** One thing for the Desk (`openDesk`, `on("desk-open")`): a link, as a tab of
  *  the sites' own, incognito, or in a browser profile — or a file, which the
@@ -526,6 +535,51 @@ export const PROFILE_PARTITION_PREFIX = "persist:mafold-profile-";
 export function profilePartition(id: string): string {
   return PROFILE_PARTITION_PREFIX + id.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
+
+/** The profile every site tab is in unless it says otherwise (`site-profiles`):
+ *  the sites' own session, named after the account it belongs to. */
+export const DEFAULT_PROFILE = "default";
+
+/** Where a profile's tabs keep their logins: the default one is the sites'
+ *  own session; any other, one of its own. */
+export function sessionOfProfile(id: string): string {
+  return id === DEFAULT_PROFILE ? SITE_PARTITION : profilePartition(id);
+}
+
+/** A tab pinned in a profile (`site-profiles`): where it goes, and what it was
+ *  called when it was pinned. */
+export interface ProfilePin {
+  url: string;
+  title: string;
+}
+
+/** A Chrome or Safari profile brought into one of Mafold's, and kept in step. */
+export interface ProfileImport {
+  /** The `browsers.list` id: `chrome:Profile 1`, `safari:default`. */
+  source: string;
+  browser: BrowserKind;
+  /** What the browser calls it, when it was last seen on this computer. */
+  name: string;
+  imported_at: number;
+  /** Sites of it held now. */
+  imported_sites: number;
+  /** The ones picked in Choose sites; absent = all of them. */
+  sites?: string[];
+  synced_at?: number;
+}
+
+/** One of Mafold's browser profiles (`profiles.list`), the default first. */
+export interface SiteProfileInfo {
+  /** `DEFAULT_PROFILE`, or `p-` and 8 hex digits for one made here. */
+  id: string;
+  /** "" for the default: the page names it after the account. */
+  name: string;
+  imports: ProfileImport[];
+  pins: ProfilePin[];
+}
+
+/** The most pins a profile keeps. */
+export const MAX_PROFILE_PINS = 50;
 
 /** What `open-profile-link` carries: the link, and the profile it stays in. */
 export interface ProfileLink {
@@ -1184,6 +1238,24 @@ export interface MafoldHost {
     /** Safari: System Settings ▸ Privacy & Security ▸ Full Disk Access. */
     openFullDiskAccess(): void;
   };
+  /** `site-profiles` only — check the cap; an older shell has no such object. */
+  profiles?: {
+    /** Every profile, the default first. */
+    list(): Promise<SiteProfileInfo[]>;
+    /** A new profile with no logins; null if the name won't do. */
+    create(name: string): Promise<SiteProfileInfo | null>;
+    rename(id: string, name: string): Promise<boolean>;
+    /** Delete a profile made here: its logins, pins and session. Never the default. */
+    remove(id: string): Promise<boolean>;
+    /** Bring a browser profile's logins into `id` (every site, or `sites`),
+     *  and keep them in step from then on. Again = re-import. */
+    import(id: string, source: string, sites?: string[]): Promise<BrowserImportResult>;
+    /** Stop keeping `source` in step, and take out of `id` the logins that
+     *  came from it and haven't changed here since. */
+    unimport(id: string, source: string): Promise<boolean>;
+    /** The profile's pins, in order: the whole list each time. */
+    setPins(id: string, pins: ProfilePin[]): Promise<boolean>;
+  };
   autostart: {
     get(): Promise<boolean>;
     set(on: boolean): Promise<void>;
@@ -1365,6 +1437,13 @@ export const IPC = {
   browsersImport: "mafold-host:browsers-import",
   browsersForget: "mafold-host:browsers-forget",
   browsersFullDiskAccess: "mafold-host:browsers-full-disk-access",
+  profilesList: "mafold-host:profiles-list",
+  profilesCreate: "mafold-host:profiles-create",
+  profilesRename: "mafold-host:profiles-rename",
+  profilesRemove: "mafold-host:profiles-remove",
+  profilesImport: "mafold-host:profiles-import",
+  profilesUnimport: "mafold-host:profiles-unimport",
+  profilesSetPins: "mafold-host:profiles-set-pins",
   setSiteSignIn: "mafold-host:set-site-signin",
   /** A site's main frame, from the sites' own preload (sync): what to lend it. */
   siteSignInTake: "mafold-host:site-signin-take",

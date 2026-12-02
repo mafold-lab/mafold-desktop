@@ -16,7 +16,7 @@ import { log } from "./log";
 import { originOf } from "./policy";
 import type { Shell } from "./shell";
 import { siteSessionOf } from "./siteSessions";
-import { IPC, SITE_INCOGNITO_PARTITION, type SiteSignIn } from "../shared/desktopHost.generated";
+import { DEFAULT_PROFILE, IPC, SITE_INCOGNITO_PARTITION, SITE_PARTITION, type SiteSignIn } from "../shared/desktopHost.generated";
 
 const PRELOAD_ID = "mafold-site-signin";
 
@@ -41,7 +41,10 @@ export function lentTo(ses: Session): SiteSignIn["lend"] | undefined {
   if (said === undefined) return undefined;
   const where = siteSessionOf(ses);
   if (!where || where.partition === SITE_INCOGNITO_PARTITION) return null;
-  if (where.profile && said.skipProfiles.includes(where.profile)) return null;
+  // The sites' own session is the default profile (`site-profiles`): left out
+  // by its id like any other.
+  const profile = where.profile ?? (where.partition === SITE_PARTITION ? DEFAULT_PROFILE : undefined);
+  if (profile && said.skipProfiles.includes(profile)) return null;
   return said.lend;
 }
 

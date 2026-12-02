@@ -19,6 +19,8 @@ import {
   type Appearance,
   type BotRestartResult,
   type BrowserImportResult,
+  type ProfilePin,
+  type SiteProfileInfo,
   type BrowserProfile,
   type BrowserSitesResult,
   type CliInstallResult,
@@ -168,6 +170,20 @@ if (webOrigin && window.location.origin === webOrigin) {
               sites === undefined ? ipcRenderer.invoke(IPC.browsersImport, id) : ipcRenderer.invoke(IPC.browsersImport, id, sites),
             forget: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.browsersForget, id),
             openFullDiskAccess: () => ipcRenderer.send(IPC.browsersFullDiskAccess),
+          },
+        }
+      : null),
+    ...(caps.includes("site-profiles")
+      ? {
+          profiles: {
+            list: (): Promise<SiteProfileInfo[]> => ipcRenderer.invoke(IPC.profilesList),
+            create: (name: string): Promise<SiteProfileInfo | null> => ipcRenderer.invoke(IPC.profilesCreate, name),
+            rename: (id: string, name: string): Promise<boolean> => ipcRenderer.invoke(IPC.profilesRename, id, name),
+            remove: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.profilesRemove, id),
+            import: (id: string, source: string, sites?: string[]): Promise<BrowserImportResult> =>
+              sites === undefined ? ipcRenderer.invoke(IPC.profilesImport, id, source) : ipcRenderer.invoke(IPC.profilesImport, id, source, sites),
+            unimport: (id: string, source: string): Promise<boolean> => ipcRenderer.invoke(IPC.profilesUnimport, id, source),
+            setPins: (id: string, pins: ProfilePin[]): Promise<boolean> => ipcRenderer.invoke(IPC.profilesSetPins, id, pins),
           },
         }
       : null),

@@ -19,7 +19,7 @@ import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskOpen, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskOpen, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readWindowCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
@@ -27,6 +27,7 @@ import {
   type AdoptResult,
   type BotRestartResult,
   type BrowserImportResult,
+  type SiteProfileInfo,
   type BrowserProfile,
   type BrowserSitesResult,
   type CliInstallResult,
@@ -337,6 +338,63 @@ export function registerBridge(
       false,
     );
     on(IPC.browsersFullDiskAccess, () => browsers.openFullDiskAccess());
+
+    // Mafold's own profiles (`site-profiles`): the page names one by an id
+    // `profiles.list` gave, a browser profile by one `browsers.list` gave.
+    handle<SiteProfileInfo[]>(IPC.profilesList, () => browsers.profileList(), []);
+    handle<SiteProfileInfo | null>(
+      IPC.profilesCreate,
+      (name) => {
+        const n = readProfileName(name);
+        return n === null ? null : browsers.create(n);
+      },
+      null,
+    );
+    handle<boolean>(
+      IPC.profilesRename,
+      (id, name) => {
+        const p = readSiteProfileId(id);
+        const n = readProfileName(name);
+        return p && n !== null ? browsers.rename(p, n) : false;
+      },
+      false,
+    );
+    handle<boolean>(
+      IPC.profilesRemove,
+      (id) => {
+        const p = readSiteProfileId(id);
+        return p ? browsers.remove(p) : false;
+      },
+      false,
+    );
+    handle<BrowserImportResult>(
+      IPC.profilesImport,
+      (id, source, sites) => {
+        const p = readSiteProfileId(id);
+        const src = readProfileId(source);
+        const s = readImportSites(sites);
+        return p && src && s ? browsers.importInto(p, src, s.sites) : { ok: false, error: "failed", detail: "refused" };
+      },
+      { ok: false, error: "failed" },
+    );
+    handle<boolean>(
+      IPC.profilesUnimport,
+      (id, source) => {
+        const p = readSiteProfileId(id);
+        const src = readProfileId(source);
+        return p && src ? browsers.unimport(p, src) : false;
+      },
+      false,
+    );
+    handle<boolean>(
+      IPC.profilesSetPins,
+      (id, pins) => {
+        const p = readSiteProfileId(id);
+        const list = readProfilePins(pins);
+        return p && list ? browsers.setPins(p, list) : false;
+      },
+      false,
+    );
   }
 
   on(IPC.setLocale, (_e, lang, strings) => {

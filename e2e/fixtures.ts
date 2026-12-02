@@ -299,10 +299,22 @@ export async function start(web: string, api: string, extraEnv: Record<string, s
   };
 }
 
+/** 等主窗口的加载画面撤掉(cover.ts:网页 DOM 好了再等一帧;兜底 20 秒)。它在的时候
+ *  `app.windows()` 里多一张 data: 页,数「别的窗口」的用例会把它当成别的窗口,
+ *  撤的时候它一关,用例就是「Target page… has been closed」(macOS CI 12-02,
+ *  deskWindow.spec)。撤不掉不算失败:有的用例本来就不等页面好。 */
+async function coverGone(app: ElectronApplication, main: Page, timeoutMs = 25_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  const covering = () => app.windows().some((p) => p !== main && (p.url() === "" || p.url() === "about:blank" || p.url().startsWith("data:")));
+  while (covering() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+}
+
 export async function launch(web: string, api: string, extraEnv: Record<string, string> = {}, extraArgs: string[] = []): Promise<Launched> {
   const s = await start(web, api, extraEnv, extraArgs);
   try {
-    return { ...s, page: await mainPage(s.app) };
+    const page = await mainPage(s.app);
+    await coverGone(s.app, page);
+    return { ...s, page };
   } catch (e) {
     await s.app.close();
     throw e;

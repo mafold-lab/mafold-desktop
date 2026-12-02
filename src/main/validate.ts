@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, DESK_ACTIONS, HOST_COMMANDS, MAX_DESK_OPEN, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, DEFAULT_PROFILE, DESK_ACTIONS, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -177,6 +177,36 @@ export const readProfileId = (v: unknown): string | null =>
     ? v
     : null;
 
+// ── site-profiles ───────────────────────────────────────────────────────────
+
+/** One of Mafold's profiles, in the only shapes there are: the default, and
+ *  `p-` with 8 hex digits for one made here. */
+export const readSiteProfileId = (v: unknown): string | null =>
+  typeof v === "string" && (v === DEFAULT_PROFILE || /^p-[0-9a-f]{8}$/.test(v)) ? v : null;
+
+/** A profile's name: a string the store trims and cuts (profiles.ts). */
+export const readProfileName = (v: unknown): string | null => (typeof v === "string" && v.length <= 400 ? v : null);
+
+/** `setPins`' list: each an http(s) link and its title, cut to size; at most
+ *  `MAX_PROFILE_PINS`. Anything else refuses the whole call. */
+export function readProfilePins(v: unknown): ProfilePin[] | null {
+  if (!Array.isArray(v) || v.length > MAX_PROFILE_PINS) return null;
+  const out: ProfilePin[] = [];
+  for (const p of v) {
+    const o = obj(p);
+    if (!o || typeof o.url !== "string" || o.url.length > 4096 || typeof o.title !== "string") return null;
+    let url: URL;
+    try {
+      url = new URL(o.url);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    out.push({ url: url.href, title: o.title.slice(0, 300) });
+  }
+  return out;
+}
+
 /** The most sites one import may name. */
 export const MAX_IMPORT_SITES = 2000;
 
@@ -224,7 +254,7 @@ export function readSiteSignIn(v: unknown): SiteSignIn | null {
   if (!o || !Array.isArray(o.skipProfiles) || o.skipProfiles.length > 64) return null;
   const skipProfiles: string[] = [];
   for (const p of o.skipProfiles) {
-    const id = readProfileId(p);
+    const id = readProfileId(p) ?? readSiteProfileId(p);
     if (!id) return null;
     skipProfiles.push(id);
   }
