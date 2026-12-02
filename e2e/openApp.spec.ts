@@ -2,9 +2,10 @@
 // a tab pressing a link to another program asks the page whose tab it is —
 // the main page for its own, and for the Desk it draws — and opens it only on
 // the page's yes, from the shell; "Always allow" is kept for that site and
-// scheme. Nothing asks without a press, for a program the system lacks, or
-// with nobody listening. Linux names no program for any scheme, so the
-// system's answer is played here (`app.getApplicationNameForProtocol`).
+// scheme. A page the person opened counts as pressed as it lands (t.me
+// sends itself to `tg:`). Nothing asks without a press, for a program the
+// system lacks, or with nobody listening. Linux names no program for any
+// scheme, so the system's answer is played here (`app.getApplicationNameForProtocol`).
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -61,7 +62,7 @@ const answer = (id: string, open: boolean, always: boolean) => l.page.evaluate((
 const guests = () => l.app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getType() === "webview").map((w) => ({ id: w.id, url: w.getURL() })));
 
 /** The site on a tab, in `doc` (the page's own, or the drawn Desk's). */
-async function site(inDesk = false): Promise<number> {
+async function site(inDesk = false, path = "/site"): Promise<number> {
   await l.page.evaluate(
     ([src, partition, inDesk]) => {
       const d = inDesk ? window.__desk!.document : document;
@@ -71,10 +72,10 @@ async function site(inDesk = false): Promise<number> {
       w.style.cssText = "position:fixed;left:0;top:0;width:640px;height:480px;display:flex";
       d.body.append(w);
     },
-    [`${origins.api}/site`, SITE_PARTITION, inDesk] as const,
+    [`${origins.api}${path}`, SITE_PARTITION, inDesk] as const,
   );
-  await expect.poll(async () => (await guests()).find((g) => g.url.endsWith("/site"))?.url).toBeTruthy();
-  const { id } = (await guests()).find((g) => g.url.endsWith("/site"))!;
+  await expect.poll(async () => (await guests()).find((g) => g.url.endsWith(path))?.url).toBeTruthy();
+  const { id } = (await guests()).find((g) => g.url.endsWith(path))!;
   await expect.poll(() => run(id, "document.readyState")).toBe("complete");
   return id;
 }
@@ -172,10 +173,20 @@ test("Always allow: this site's next tg: link opens without asking, and it is ke
   expect(opened()).toHaveLength(2);
 });
 
+test("a page the person opened that goes to Telegram as it lands asks (t.me/durov)", async () => {
+  await listen();
+  await site(false, "/tme");
+  await expect.poll(asks).toHaveLength(1);
+  expect((await asks())[0]).toMatchObject({ app: "Telegram", origin: origins.api });
+  expect(opened()).toEqual([]);
+});
+
 test("nothing asks without a press, for a program the system lacks, or with nobody listening", async () => {
   await listen();
   const id = await site();
-  // No press: a site can't launch a program by itself.
+  // No press: a site can't launch a program by itself — once the load the
+  // person started is past (it counts as a press for 5 s).
+  await l.page.waitForTimeout(5100);
   await run(id, `location.href = "tg://resolve?domain=self"`);
   await l.page.waitForTimeout(400);
   // No program for it.

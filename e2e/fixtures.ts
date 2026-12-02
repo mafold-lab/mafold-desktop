@@ -82,6 +82,12 @@ export async function startOrigins(): Promise<Origins> {
       res.end(html(`<script>parent.postMessage({ xo: typeof window.mafoldHost }, "*")</script>`));
       return;
     }
+    // t.me/<name>: sends itself to Telegram as it lands (openApp.spec.ts).
+    if (req.url === "/tme") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`<script>setTimeout(() => { location = "tg://resolve?domain=durov"; }, 100);</script>`));
+      return;
+    }
     // A site on a tab of the page (sites.spec.ts): every way out of one.
     if (req.url === "/site") {
       res.writeHead(200, { "content-type": "text/html", "set-cookie": "site=1; Path=/" });

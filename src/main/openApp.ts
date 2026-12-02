@@ -62,7 +62,7 @@ export class OpenApps {
     const decision = decideAppLink({
       site: origin,
       app: name,
-      touched: this.shell.siteActs.recent(site, Date.now()),
+      touched: this.shell.siteActs.recent(site, Date.now()) || this.shell.siteLoads.recent(site, Date.now()),
       always: !!origin && grants?.get(origin, appLinkGrant(scheme)) === true,
       asker: !!asker?.isSubscribed("open-app"),
     });

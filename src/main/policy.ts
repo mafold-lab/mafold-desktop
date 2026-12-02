@@ -98,8 +98,9 @@ export interface AppLinkAsk {
   site: string | null;
   /** The program the system would open; empty when it has none. */
   app: string;
-  /** The person pressed or typed in the site just now — Chrome's user gesture
-   *  (shell.ts `siteActs`). A site can't launch a program by itself. */
+  /** The person pressed or typed in the site just now, or just opened it —
+   *  Chrome's user gesture (shell.ts `siteActs`, `siteLoads`). A site can't
+   *  launch a program by itself. */
   touched: boolean;
   /** The person said "Always allow" for this site and scheme. */
   always: boolean;

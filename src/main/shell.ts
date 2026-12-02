@@ -52,6 +52,10 @@ export class Shell {
   /** The sites on tabs the person just touched: a site may open a tab or a
    *  popup only then, as in a browser (sites.ts, security.ts). */
   readonly siteActs = new RecentActs<WebContents>(5000);
+  /** The sites on tabs the person just opened — typed, tapped in Mafold,
+   *  back, reload: as they land they may ask to open another program (t.me
+   *  sends itself to `tg:`), never a tab or a popup (openApp.ts). */
+  readonly siteLoads = new RecentActs<WebContents>(5000);
   private externalLimit = new RateLimit(1000);
   private subscribed = new Set<HostEventName>();
   private queuedNavigate: string | null = null;

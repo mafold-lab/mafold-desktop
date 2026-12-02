@@ -147,6 +147,15 @@ function guardSite(contents: WebContents, shell: Shell): void {
     if (e.isMainFrame) go(e, e.url);
   });
 
+  // A load the person started from outside the site — the address they typed,
+  // a link they tapped in Mafold, back, reload — lets it ask to open another
+  // program as it lands, as in Chrome: t.me/durov sends itself to `tg:` and
+  // should ask "Open Telegram?" (ops 12-02). The site's own navigations name
+  // an initiator.
+  contents.on("did-start-navigation", (e) => {
+    if (e.isMainFrame && !e.isSameDocument && !e.initiator) shell.siteLoads.saw(contents, Date.now());
+  });
+
   // In every frame of the site, cross-origin ones included: both of these come
   // before the frame gets the event.
   contents.on("before-mouse-event", (_e, mouse) => {
