@@ -28,6 +28,7 @@ import {
   type DaemonEnableResult,
   type DaemonStatus,
   type DeskAction,
+  type OpenFileResult,
   type DeskOpen,
   type DiagnoseResult,
   type HostCap,
@@ -152,6 +153,9 @@ if (webOrigin && window.location.origin === webOrigin) {
             exists: (token: string): Promise<boolean> => ipcRenderer.invoke(IPC.downloadsExists, token),
             show: (token: string): Promise<boolean> => ipcRenderer.invoke(IPC.downloadsShow, token),
             saveAs: (token: string): Promise<boolean> => ipcRenderer.invoke(IPC.downloadsSaveAs, token),
+            ...(caps.includes("open-files")
+              ? { open: (token: string, how?: "default" | "with"): Promise<OpenFileResult> => ipcRenderer.invoke(IPC.downloadsOpen, token, how === "with" ? "with" : "default") }
+              : null),
           },
         }
       : null),

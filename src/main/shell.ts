@@ -10,6 +10,8 @@ import type { BrowserProfiles } from "./browserProfiles";
 import type { ChatWindows } from "./chatWindows";
 import type { DeskWindow } from "./deskWindow";
 import type { OpenApps } from "./openApp";
+import { openSavedFile } from "./openFile";
+import type { Os } from "./chrome";
 import type { SiteAgents } from "./siteAgent";
 import type { SavedFiles } from "./savedFiles";
 import type { ShellConfig } from "./config";
@@ -20,7 +22,7 @@ import { log, redact } from "./log";
 import { PendingAuth } from "./oauth";
 import { appLinkScheme, isExternalUrl } from "./policy";
 import { siteSessionOf } from "./siteSessions";
-import { IPC, SITE_INCOGNITO_PARTITION, type HostEventEnvelope, type HostEventName, type ProfileLink, type UnreadSummary } from "../shared/desktopHost.generated";
+import { IPC, SITE_INCOGNITO_PARTITION, type HostEventEnvelope, type HostEventName, type OpenFileResult, type ProfileLink, type UnreadSummary } from "../shared/desktopHost.generated";
 
 export class Shell {
   window: BaseWindow | null = null;
@@ -260,6 +262,24 @@ export class Shell {
     }
     void electronShell.openExternal(url).catch((e) => log("open app link failed:", e));
     return true;
+  }
+
+  /** A saved Download, opened in another program (openFile.ts, cap
+   *  `open-files`): in the one the system picks, or after asking which. The
+   *  same once-a-second limit, apart from the others; under e2e written down
+   *  instead of opened. */
+  async openFile(path: string, how: "default" | "with", os: Os): Promise<OpenFileResult> {
+    if (!this.externalLimit.allow("file", Date.now())) {
+      log("rate-limited open file");
+      return "failed";
+    }
+    const record = this.cfg.test?.externalLog;
+    return openSavedFile(path, how, {
+      os,
+      window: this.window,
+      words: { title: (name) => this.strings.t("desktop.openWith.title", { name }), button: this.strings.t("desktop.openWith.button") },
+      record: record ? (line) => appendFileSync(record, `file\t${line}\n`) : undefined,
+    });
   }
 
   /** Open one of the system's own settings panes — a URL the shell built

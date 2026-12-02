@@ -213,6 +213,14 @@ export const HOST_CAPS = [
   // where the person picks in the system's own dialog, `exists` says it is
   // still there. The page never sees a path. Remembered across launches.
   "download-files",
+  // `open-files` — a Download that came in opens in another program on this
+  // computer (ops 12-01, the Desk's "Can't open this file here"):
+  // `downloads.open` hands it to the program the system opens that kind of file
+  // with, `downloads.openWith` first asks which (macOS: the Applications folder
+  // in the system's own dialog; Windows: its "How do you want to open this
+  // file?"). By the same token as `show`; never a file that would run as a
+  // program (`opensAsProgram`) — the shell refuses those whatever the page asks.
+  "open-files",
   // `update` — the shell's own new version: `on("update")` (checking,
   // downloading, ready, error) and `update` (restart into it, check now). Only
   // the shell has a version to install: the page updates by being the live site.
@@ -253,6 +261,33 @@ export interface OpenAppAsk {
   origin: string;
   /** On a tab of the Desk the main page draws (`desk-drawn`), not its own. */
   desk?: true;
+}
+
+/** What `downloads.open` came to. `opened`: a program has it. `cancelled`:
+ *  the person closed the choice of program. `missing`: the file isn't where it
+ *  was saved (moved, deleted) — download it again. `refused`: it would run as a
+ *  program. `failed`: the system couldn't open it (no program for it). */
+export type OpenFileResult = "opened" | "cancelled" | "missing" | "refused" | "failed";
+
+/** File kinds that run as a program, or start one, when opened — an app, an
+ *  installer, a script, a shortcut to one: `open-files` never opens these, it
+ *  only shows them in their folder (what Chrome holds back as dangerous). */
+const RUNS_AS_PROGRAM = new Set([
+  // macOS
+  "app", "command", "tool", "terminal", "workflow", "action", "pkg", "mpkg", "prefpane", "kext", "osax", "scpt", "scptd", "applescript", "webloc", "inetloc", "fileloc", "afploc", "ftploc", "mailloc", "dmg", "definition",
+  // Windows
+  "exe", "com", "bat", "cmd", "msi", "msp", "msix", "msixbundle", "appx", "appxbundle", "appref-ms", "application", "scr", "pif", "cpl", "msc", "hta", "lnk", "url", "scf", "reg", "inf", "ins", "isp", "gadget", "settingcontent-ms", "library-ms", "search-ms", "diagcab", "vb", "vbs", "vbe", "js", "jse", "wsf", "wsh", "ws", "wsc", "sct", "ps1", "ps1xml", "ps2", "psc1", "psm1", "psd1", "mshxml", "xbap", "vhd", "vhdx", "iso", "img", "chm",
+  // Anywhere an interpreter is the program for it
+  "sh", "bash", "zsh", "csh", "ksh", "fish", "py", "pyw", "pyc", "pyz", "pl", "rb", "php", "jar", "jnlp", "lua", "tcl", "desktop", "run", "bin", "out", "elf", "deb", "rpm", "appimage", "snap", "flatpakref",
+]);
+
+/** `name` would run as a program when opened (by its extension; a name with
+ *  none could be anything, so it counts as one too). */
+export function opensAsProgram(name: string): boolean {
+  const base = name.trim().replace(/[.\s]+$/, "").split(/[\\/]/).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return true;
+  return RUNS_AS_PROGRAM.has(base.slice(dot + 1).toLowerCase());
 }
 
 /** The frame name the main page opens the drawn Desk's window under
@@ -1164,6 +1199,9 @@ export interface MafoldHost {
     show(token: string): Promise<boolean>;
     /** A copy where the person picks. False: cancelled, or it isn't there. */
     saveAs(token: string): Promise<boolean>;
+    /** `open-files` only: open it in the program the system opens its kind
+     *  with (`with`: after asking which). */
+    open?(token: string, how?: "default" | "with"): Promise<OpenFileResult>;
   };
   /** `notify-settings` only — check the cap; an older shell has no such object. */
   notifications?: {
@@ -1342,6 +1380,7 @@ export const IPC = {
   downloadsExists: "mafold-host:downloads-exists",
   downloadsShow: "mafold-host:downloads-show",
   downloadsSaveAs: "mafold-host:downloads-save-as",
+  downloadsOpen: "mafold-host:downloads-open",
   /** main → renderer */
   event: "mafold-host:event",
 } as const;

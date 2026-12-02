@@ -40,6 +40,7 @@ import {
   type LogError,
   type LogTail,
   type NotifyPermission,
+  type OpenFileResult,
   type OAuthResult,
   type RuntimeLoginResult,
   type RuntimeLoginStart,
@@ -224,6 +225,17 @@ export function registerBridge(
       return true;
     },
     false,
+  );
+
+  // The same file opened in another program (cap `open-files`, openFile.ts).
+  handle<OpenFileResult>(
+    IPC.downloadsOpen,
+    async (token, how) => {
+      if (!isSavedToken(token)) return "missing";
+      const path = savedPath(token);
+      return path ? shell.openFile(path, how === "with" ? "with" : "default", os) : "missing";
+    },
+    "failed",
   );
 
   // An agent on a site tab (siteAgent.ts): the person says yes in the shell's
