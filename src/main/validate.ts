@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, DEFAULT_PROFILE, DESK_ACTIONS, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,7 +67,7 @@ export const readPageRect = (v: unknown): PageRect | null => {
 };
 
 export const readEventName = (v: unknown): HostEventName | null =>
-  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "open-app" ? v : null;
+  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" ? v : null;
 
 /** `openDesk`: the page's `DeskOpen`, as JSON — passed on as it came, once it
  *  is the shape and size of one. What the file tab holds is the Desk's page's
@@ -89,6 +89,19 @@ export const readWindowAction = (v: unknown): WindowAction | null =>
 
 export const readDeskAction = (v: unknown): DeskAction | null =>
   typeof v === "string" && (DESK_ACTIONS as readonly string[]).includes(v) ? (v as DeskAction) : null;
+
+/** `deskControl`'s Desk (`desk-tabs`): one `deskFrame` names, the kept one
+ *  when left out — what a page from before `desk-tabs` sends. */
+export const readDeskFrame = (v: unknown): string | null => (v === undefined ? DESK_FRAME : typeof v === "string" && isDeskFrame(v) ? v : null);
+
+export const readDeskDragAction = (v: unknown): DeskDragAction | null => (v === "show" || v === "hide" ? v : null);
+
+/** `deskPointer`: a pointer event's `screenX` / `screenY` — finite, and on
+ *  some screen a computer could have. */
+export const readScreenPoint = (x: unknown, y: unknown): { x: number; y: number } | null => {
+  const ok = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= 1_000_000;
+  return ok(x) && ok(y) ? { x, y } : null;
+};
 
 export const readWindowLayout = (v: unknown): WindowLayout | null =>
   typeof v === "string" && (WINDOW_LAYOUTS as readonly string[]).includes(v) ? (v as WindowLayout) : null;

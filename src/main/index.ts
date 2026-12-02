@@ -15,6 +15,7 @@ import { launchedAtLogin, makeAutostart } from "./autostart";
 import { registerBridge } from "./bridge";
 import { BrowserProfiles } from "./browserProfiles";
 import { ChatWindows } from "./chatWindows";
+import { DeskDragLayer } from "./deskDrag";
 import { DeskWindow } from "./deskWindow";
 import { APP_ID, resolveConfig } from "./config";
 import { attachContextMenu } from "./contextMenu";
@@ -161,6 +162,9 @@ if (!app.requestSingleInstanceLock()) {
     // The Desk's own window, when the page first hands it something.
     const desk = new DeskWindow(s, os, userData);
     s.desk = desk;
+    // Where a tab held out of its window is drawn, once the page opens it.
+    const deskDrag = new DeskDragLayer(s, os);
+    s.deskDrag = deskDrag;
     // They come back with Mafold, once there is a window to come back beside:
     // opened at login into the tray, not before the person opens it.
     if (win.isVisible()) chats.restore();
@@ -325,6 +329,12 @@ if (!app.requestSingleInstanceLock()) {
         deskPage: () => desk.page,
         deskDrawn: () => desk.drawnPage,
         deskSubscribed: (name: HostEventName) => desk.isSubscribed(name),
+        // `desk-tabs`: every Desk the main page draws, by frame name, and one's
+        // document; the drag layer's document, and whether it is up.
+        deskFrames: () => desk.drawnWindows().map((d) => d.frame),
+        deskDrawnOf: (frame: string) => desk.drawnOf(frame),
+        deskDragPage: () => deskDrag.page,
+        deskDragShown: () => deskDrag.isShown(),
       };
     }
   });

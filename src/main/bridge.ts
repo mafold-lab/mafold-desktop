@@ -19,7 +19,7 @@ import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskOpen, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readWindowCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
@@ -35,6 +35,7 @@ import {
   type CliUpdateResult,
   type DaemonEnableResult,
   type DaemonStatus,
+  type DeskPointer,
   type DiagnoseResult,
   type HostShare,
   type HostUpdate,
@@ -179,12 +180,28 @@ export function registerBridge(
   ipcMain.on(IPC.closeDesk, (e) => {
     if (fromOurPage(shell, e) || fromDesk(shell, e)) shell.desk?.close();
   });
-  // The Desk the main page draws (`desk-drawn`): only that page speaks for it.
-  ipcMain.on(IPC.deskControl, (e, action) => {
+  // The Desks the main page draws (`desk-drawn`, `desk-tabs`): only that page
+  // speaks for them — the kept one, or another by its frame name.
+  ipcMain.on(IPC.deskControl, (e, action, frame) => {
     if (!fromOurPage(shell, e)) return;
     const a = readDeskAction(action);
-    if (a) shell.desk?.control(a);
+    const f = readDeskFrame(frame);
+    if (a && f) shell.desk?.control(a, f);
   });
+  // A tab held out of its window (`desk-tabs`, deskDrag.ts): the layer it is
+  // drawn in, and what is under the pointer.
+  on(IPC.deskDrag, (_e, action) => {
+    const a = readDeskDragAction(action);
+    if (a) shell.deskDrag?.drag(a);
+  });
+  handle<DeskPointer | null>(
+    IPC.deskPointer,
+    (x, y) => {
+      const p = readScreenPoint(x, y);
+      return p ? (shell.deskDrag?.pointer(p.x, p.y) ?? null) : null;
+    },
+    null,
+  );
 
   // "Open Telegram?" (cap `open-app`, openApp.ts): the person's answer, from
   // the page it was asked of — the main page, or the Desk's own.

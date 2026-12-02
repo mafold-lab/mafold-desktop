@@ -22,7 +22,8 @@ import { decideNavigation, decideWindowOpen, hardenSite, mayAttachSite, permissi
 import type { Shell } from "./shell";
 import { siteSessionOf } from "./siteSessions";
 import { accountChoice, accountLabel, KEYCHAIN_ACCESS_GROUP } from "./webauthn";
-import { DESK_FRAME } from "../shared/desktopHost.generated";
+import { deskOpenKind } from "./deskWindowPlan";
+import { DESK_DRAG_FRAME, isDeskFrame } from "../shared/desktopHost.generated";
 
 export const PARTITION = "persist:mafold";
 
@@ -43,9 +44,9 @@ export function guardAllContents(shell: Shell): void {
     // hostile. (Prefs are what the guest gets: the tag's attributes count for nothing.)
     contents.on("will-attach-webview", (e, prefs, params) => {
       const imported = (partition: string) => !!shell.browserProfiles?.imported(partition);
-      // The drawn Desk's document is about:blank: it is the main page's, so it
+      // A drawn Desk's document is about:blank: it is the main page's, so it
       // attaches what the main page may.
-      const drawn = !!shell.page && shell.desk?.drawnPage === contents;
+      const drawn = !!shell.page && !!shell.desk?.isDrawn(contents);
       if ((contents !== shell.page && !shell.desk?.hosts(contents)) || !mayAttachSite((drawn ? shell.page! : contents).getURL(), params, shell.cfg, imported)) {
         log("refused webview:", redact(params.src ?? ""));
         e.preventDefault();
@@ -54,25 +55,31 @@ export function guardAllContents(shell: Shell): void {
       hardenSite(prefs as Record<string, unknown>);
     });
     // A popup zooms on Ctrl + the wheel as the page does (its size not kept);
-    // the Desk the main page draws is the main page's size (deskWindow.ts).
+    // the Desks the main page draws, and its drag layer, are the main page's
+    // size (deskWindow.ts, deskDrag.ts) — and are theirs to take on here, by
+    // the name they were opened under (the handler below let them open).
     contents.on("did-create-window", (child, details) => {
-      if (!(contents === shell.page && details.frameName === DESK_FRAME)) zoomOnWheel(shell, child.webContents);
+      const ours = contents === shell.page && (isDeskFrame(details.frameName) || details.frameName === DESK_DRAG_FRAME);
+      if (!ours) return zoomOnWheel(shell, child.webContents);
+      if (details.frameName === DESK_DRAG_FRAME) shell.deskDrag?.adopt(child);
+      else shell.desk?.adopt(child, details.frameName);
     });
 
     const site = contents.getType() === "webview";
     // So does a site on a tab: the same size as it would get in Chrome, its own.
     if (site) zoomOnWheel(shell, contents);
     contents.setWindowOpenHandler((details) => {
-      // The Desk, drawn by the main page (`desk-drawn`, deskWindow.ts): the
-      // one window it opens as the app's own, blank, once.
-      if (contents === shell.page && details.frameName === DESK_FRAME && shell.desk) {
-        const desk = shell.desk;
-        const options = details.url === "about:blank" ? desk.drawnOptions() : null;
+      // The Desks drawn by the main page (`desk-drawn`, `desk-tabs`,
+      // deskWindow.ts) and its drag layer (deskDrag.ts): the windows it opens
+      // as the app's own, blank, one under each name.
+      const kind = contents === shell.page ? deskOpenKind(details.frameName, details.url) : null;
+      if (kind) {
+        const options =
+          kind === "refused" ? null : kind === "drag" ? (shell.deskDrag?.options() ?? null) : (shell.desk?.drawnOptions(kind.desk, details.features) ?? null);
         if (!options) {
-          log("refused desk window:", redact(details.url));
+          log("refused desk window:", details.frameName, redact(details.url));
           return { action: "deny" };
         }
-        contents.once("did-create-window", (child) => desk.adopt(child));
         return { action: "allow", overrideBrowserWindowOptions: options };
       }
       const decision = decideWindowOpen(details.url, details.referrer?.url ?? "", shell.cfg, {

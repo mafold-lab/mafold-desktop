@@ -203,6 +203,25 @@ export const HOST_CAPS = [
   // showing a window. A reload of the main page, signing out
   // (`deskControl("close")`) and quitting end it.
   "desk-drawn",
+  // `desk-tabs` — several Desks, and tabs carried between windows (flag desk,
+  // ops 12-02: a tab of the main window's page or of a Desk is dragged out
+  // into a Desk of its own, onto another Desk, or back onto the main window).
+  // On top of `desk-drawn`: the main page may open more Desk windows than the
+  // one it keeps — `window.open("about:blank", deskFrame(n), "left=…,top=…")`,
+  // placed at those screen points (kept on a display), shown at once — and it
+  // names the one it means: `deskControl(action, frame)`, and
+  // `on("desk-event")` for each ({frame, state} as `desk-window` says it,
+  // {frame, command} as `desk-command` does). The kept one (`DESK_FRAME`)
+  // still hides when closed; the others end, and the page hears `pagehide`.
+  // A tab held out of its window floats in the drag layer — the main page's
+  // `window.open("about:blank", DESK_DRAG_FRAME)`: no frame, see-through,
+  // over every window, never pressed and never focused — which
+  // `deskDrag("show")` lays over the display the pointer is on and
+  // `deskDrag("hide")` puts away. `deskPointer(screenX, screenY)`, a pointer
+  // event's own, says which of the app's windows is under it (where they
+  // overlap, the one used last) and where, in that window's page and in the
+  // drag layer's; the layer follows it from display to display.
+  "desk-tabs",
   // `open-app` — a site on a tab sending the person to another program on this
   // computer (`tg:`, `zoommtg:`, `slack:`, `vscode:` …) is asked about, as
   // Chrome asks "Open Telegram?" (ops 12-01): the shell names the program the
@@ -270,6 +289,8 @@ export interface OpenAppAsk {
   origin: string;
   /** On a tab of the Desk the main page draws (`desk-drawn`), not its own. */
   desk?: true;
+  /** `desk-tabs`: which drawn Desk (its frame name). */
+  frame?: string;
 }
 
 /** What `downloads.open` came to. `opened`: a program has it. `cancelled`:
@@ -303,6 +324,45 @@ export function opensAsProgram(name: string): boolean {
  *  (`desk-drawn`): the one `window.open` from it the shell lets through as a
  *  window of the app's own. */
 export const DESK_FRAME = "mafold-desk";
+
+/** `desk-tabs`: the frame name of the main page's nth drawn Desk — the kept
+ *  one is 0, `DESK_FRAME` itself. */
+export const deskFrame = (n: number): string => (n > 0 ? `${DESK_FRAME}:${n}` : DESK_FRAME);
+/** The most Desks at once (`desk-tabs`), the kept one included. */
+export const MAX_DESKS = 24;
+/** A frame name `deskFrame` gives. */
+export const isDeskFrame = (name: string): boolean => {
+  if (name === DESK_FRAME) return true;
+  const m = /^mafold-desk:([1-9]\d?)$/.exec(name);
+  return !!m && Number(m[1]) < MAX_DESKS;
+};
+
+/** `desk-tabs`: the frame name of the drag layer — where a tab held out of its
+ *  window is drawn. */
+export const DESK_DRAG_FRAME = "mafold-desk-drag";
+
+/** `desk-tabs`: what happened to one drawn Desk's window. */
+export type DeskEvent =
+  | { frame: string; state: "hidden" | "fullscreen" | "windowed" }
+  | { frame: string; command: HostCommand };
+
+/** `desk-tabs`: the main window (`"main"`) or a drawn Desk (its frame name)
+ *  under the pointer, null over anything else. */
+export interface DeskPointer {
+  over: string | null;
+  /** In that window's page, CSS px from its viewport's top-left (0 when over nothing). */
+  x: number;
+  y: number;
+  /** In the drag layer's page, CSS px. */
+  lx: number;
+  ly: number;
+  /** On the screen, in points: what `window.open`'s `left`/`top` take. */
+  sx: number;
+  sy: number;
+}
+
+/** `deskDrag`: the drag layer shown over the pointer's display, or put away. */
+export type DeskDragAction = "show" | "hide";
 
 /** What `deskControl` does to the drawn Desk's window (`desk-drawn`): bring it
  *  up, put it away (kept, out of sight, for the next open), end it, or what
@@ -391,7 +451,7 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "open-app";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app";
 
 /** A box in the page, CSS px from the top-left of its viewport (`chat-window-fold`). */
 export interface PageRect {
@@ -1133,8 +1193,14 @@ export interface MafoldHost {
   openDesk?(open: DeskOpen): void;
   /** `desk-window` only: from the Desk's own window, it goes. */
   closeDesk?(): void;
-  /** `desk-drawn` only: see the cap. Nothing when the Desk's window isn't open. */
-  deskControl?(action: DeskAction): void;
+  /** `desk-drawn` only: see the cap. Nothing when the Desk's window isn't open.
+   *  `frame` (`desk-tabs`): which drawn Desk; `DESK_FRAME` when left out. */
+  deskControl?(action: DeskAction, frame?: string): void;
+  /** `desk-tabs` only: the drag layer up over the pointer's display, or away. */
+  deskDrag?(action: DeskDragAction): void;
+  /** `desk-tabs` only: what is under the pointer — a pointer event's
+   *  `screenX`/`screenY`. Null before the drag layer is open. */
+  deskPointer?(screenX: number, screenY: number): Promise<DeskPointer | null>;
   /** `open-app` only: the person's answer to `on("open-app")`. `always`
    *  (with `open`): this site opens such links from now on without asking. */
   answerOpenApp?(id: string, open: boolean, always: boolean): void;
@@ -1186,6 +1252,9 @@ export interface MafoldHost {
   on(ev: "desk-window", cb: (s: WindowState) => void): () => void;
   /** `desk-drawn`: a shortcut pressed on one of the drawn Desk's sites. */
   on(ev: "desk-command", cb: (cmd: HostCommand) => void): () => void;
+  /** `desk-tabs`: one drawn Desk's window (the kept one's too, beside
+   *  `desk-window` and `desk-command`). */
+  on(ev: "desk-event", cb: (e: DeskEvent) => void): () => void;
   /** `open-app`: a site on a tab asks to open another program. */
   on(ev: "open-app", cb: (ask: OpenAppAsk) => void): () => void;
   /** The page is (true) / is no longer (false) drawing the window's lights;
@@ -1454,6 +1523,8 @@ export const IPC = {
   openDesk: "mafold-host:open-desk",
   closeDesk: "mafold-host:close-desk",
   deskControl: "mafold-host:desk-control",
+  deskDrag: "mafold-host:desk-drag",
+  deskPointer: "mafold-host:desk-pointer",
   answerOpenApp: "mafold-host:answer-open-app",
   downloadsSaved: "mafold-host:downloads-saved",
   downloadsExists: "mafold-host:downloads-exists",

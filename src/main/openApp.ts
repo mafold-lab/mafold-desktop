@@ -38,7 +38,8 @@ interface Asked {
 /** The page that draws a site's question, and how to reach it. */
 interface Asker {
   page: WebContents;
-  desk: boolean;
+  /** The drawn Desk the site is a tab of, by its frame name: the main page asks. */
+  frame: string | null;
   isSubscribed(name: "open-app"): boolean;
   emit(name: "open-app", payload: string): void;
 }
@@ -81,7 +82,7 @@ export class OpenApps {
     const timer = setTimeout(() => this.asked.delete(id), ASK_MS);
     this.asked.set(id, { url, scheme, origin, site, to: asker.page, timer });
     site.once("destroyed", () => this.forget(id));
-    const ask: OpenAppAsk = { id, app: name, origin, ...(asker.desk ? { desk: true as const } : {}) };
+    const ask: OpenAppAsk = { id, app: name, origin, ...(asker.frame ? { desk: true as const, frame: asker.frame } : {}) };
     asker.emit("open-app", JSON.stringify(ask));
   }
 
@@ -102,18 +103,20 @@ export class OpenApps {
     this.asked.delete(id);
   }
 
-  /** Whose tab the site is: the main page's, the Desk it draws (the main page
-   *  asks, there), or the Desk's own page. None for anything else. */
+  /** Whose tab the site is: the main page's, a Desk it draws (the main page
+   *  asks, there, and is told which), or the Desk's own page. None for
+   *  anything else. */
   private askerOf(site: WebContents): Asker | null {
     const host = site.getType() === "webview" ? site.hostWebContents : null;
     if (!host || host.isDestroyed()) return null;
     const shell = this.shell;
     const main = shell.page;
     const desk = shell.desk;
-    if (main && !main.isDestroyed() && (host === main || desk?.drawnPage === host)) {
-      return { page: main, desk: host !== main, isSubscribed: (n) => shell.isSubscribed(n), emit: (n, p) => shell.emit(n, p) };
+    const frame = desk?.frameOf(host) ?? null;
+    if (main && !main.isDestroyed() && (host === main || frame)) {
+      return { page: main, frame: host === main ? null : frame, isSubscribed: (n) => shell.isSubscribed(n), emit: (n, p) => shell.emit(n, p) };
     }
-    if (desk?.owns(host)) return { page: host, desk: false, isSubscribed: (n) => desk.isSubscribed(n), emit: (n, p) => desk.emit(n, p) };
+    if (desk?.owns(host)) return { page: host, frame: null, isSubscribed: (n) => desk.isSubscribed(n), emit: (n, p) => desk.emit(n, p) };
     return null;
   }
 }

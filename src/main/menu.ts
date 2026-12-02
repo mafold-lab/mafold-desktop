@@ -57,11 +57,12 @@ export function buildMenu(shell: Shell, os: "macos" | "windows" | "linux"): Menu
   // which the roles for them can't find (they act on a BrowserWindow's own
   // page), nor the bar or the cover beside it. Zoom steps as Chrome's does,
   // through its sizes (zoom.ts).
-  // The Desk the main page draws (deskWindow.ts) is a blank document only that
-  // page writes: reloading it would empty it, and its size is the page's.
+  // The Desks the main page draws (deskWindow.ts) and its drag layer
+  // (deskDrag.ts) are blank documents only that page writes: reloading one
+  // would empty it, and its size is the page's.
   const page = () => {
     const f = webContents.getFocusedWebContents();
-    if (f && f === shell.desk?.drawnPage) return null;
+    if (f && (shell.desk?.isDrawn(f) || shell.deskDrag?.owns(f))) return null;
     if (f && !f.isDestroyed() && f !== shell.page && (f.getType() === "webview" || BrowserWindow.fromWebContents(f))) return f;
     return shell.page && !shell.page.isDestroyed() ? shell.page : null;
   };

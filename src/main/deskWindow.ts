@@ -32,11 +32,21 @@
 // its lights (`control("hide")`), its close button, ⌘W, Alt+F4 — puts it
 // away instead, and the main page empties it: the next open is only showing a
 // window. A reload of the main page, signing out and quitting end it.
+//
+// More than one (`desk-tabs`, ops 12-02: a tab dragged out of a window into a
+// Desk of its own): the main page opens others the same way under
+// `deskFrame(n)` — the same drawn window, but made where the tab was dropped
+// (the `left` / `top` it opens them with, kept on a display), up at once, and
+// closing one ends it: only the kept one is put away. The page names the one
+// it means (`control(action, frame)`), and hears each one's full screen and
+// its sites' shortcuts, and the kept one put away, as `desk-event` — beside
+// the kept one's old `desk-window` / `desk-command`, for pages from before.
 
 import { join } from "node:path";
 import { app, BrowserWindow, nativeTheme, screen, type BrowserWindowConstructorOptions, type WebContents } from "electron";
 
-import { DESK_SIZE, DESK_WINDOW_FILE, DeskInbox, readDeskWindow, writeDeskWindow } from "./deskWindowPlan";
+import { watchFocus } from "./deskDrag";
+import { DESK_SIZE, DESK_WINDOW_FILE, DeskInbox, isKeptDesk, placeDesk, readDeskWindow, readOpenFeatures, writeDeskWindow } from "./deskWindowPlan";
 import { cascadedBounds } from "./chatWindowPlan";
 import { capsFor, NATIVE_TRAFFIC_POSITION } from "./chrome";
 import { attachContextMenu } from "./contextMenu";
@@ -49,7 +59,7 @@ import type { Shell } from "./shell";
 import { offlinePage, offlineUrl, ground, pageWebPreferences } from "./window";
 import { CLEAR, readWindowCorners, windowCut } from "./windowCorners";
 import { fit, MIN_SIZE, type Bounds } from "./windowState";
-import { DESK_WINDOW_CAPS, IPC, WINDOW_CORNER, type DeskAction, type HostCommand, type HostEventName } from "../shared/desktopHost.generated";
+import { DESK_FRAME, DESK_WINDOW_CAPS, IPC, WINDOW_CORNER, type DeskAction, type DeskEvent, type HostCommand, type HostEventName } from "../shared/desktopHost.generated";
 
 export class DeskWindow {
   private win: BrowserWindow | null = null;
@@ -63,6 +73,8 @@ export class DeskWindow {
   /** What its page listens to now: a new document starts from nothing. */
   private readonly subscribed = new Set<HostEventName>();
   private readonly inbox = new DeskInbox();
+  /** The other Desks the main page draws (`desk-tabs`), by frame name. */
+  private readonly more = new Map<string, BrowserWindow>();
 
   constructor(
     private readonly shell: Shell,
@@ -82,19 +94,48 @@ export class DeskWindow {
     return !this.drawn && !!this.page && this.page === contents;
   }
 
-  /** The document the main page draws it in (`desk-drawn`): no host of its own. */
+  /** The document the main page draws the kept Desk in (`desk-drawn`): no
+   *  host of its own. */
   get drawnPage(): WebContents | null {
     return this.drawn ? this.page : null;
   }
 
-  /** The document its sites are `<webview>`s of, either way. */
+  /** Which Desk the main page draws `contents` is the document of — the kept
+   *  one (`DESK_FRAME`) or another (`deskFrame(n)`) — or null. */
+  frameOf(contents: WebContents): string | null {
+    if (this.drawn && this.page === contents) return DESK_FRAME;
+    for (const [frame, w] of this.more) if (!w.isDestroyed() && w.webContents === contents) return frame;
+    return null;
+  }
+
+  /** A document the main page draws a Desk in, the kept one or another. */
+  isDrawn(contents: WebContents): boolean {
+    return this.frameOf(contents) !== null;
+  }
+
+  /** The document its sites are `<webview>`s of, either way — and every
+   *  other Desk the main page draws. */
   hosts(contents: WebContents): boolean {
-    return !!this.page && this.page === contents;
+    return (!!this.page && this.page === contents) || this.isDrawn(contents);
   }
 
   /** The window its page is in, for its lights (bridge.ts). */
   windowOf(contents: WebContents): BrowserWindow | null {
     return this.owns(contents) ? this.win : null;
+  }
+
+  /** Every Desk the main page draws now, by frame name, the kept one first:
+   *  what a tab held out of its window may land on (deskDrag.ts). */
+  drawnWindows(): { frame: string; win: BrowserWindow }[] {
+    const out: { frame: string; win: BrowserWindow }[] = [];
+    if (this.drawn && this.win && !this.win.isDestroyed()) out.push({ frame: DESK_FRAME, win: this.win });
+    for (const [frame, win] of this.more) if (!win.isDestroyed()) out.push({ frame, win });
+    return out;
+  }
+
+  /** One drawn Desk's document, by frame name (e2e). */
+  drawnOf(frame: string): WebContents | null {
+    return this.drawnWindows().find((d) => d.frame === frame)?.win.webContents ?? null;
   }
 
   isOpen(): boolean {
@@ -131,32 +172,83 @@ export class DeskWindow {
     return !!w && !w.isDestroyed() && w.isVisible();
   }
 
-  /** The main page asks for the window it opened (`desk-drawn`): what it
-   *  gets, or null while one is open — that one is the Desk. */
-  drawnOptions(): BrowserWindowConstructorOptions | null {
-    if (this.page) return null;
+  /** The main page asks for the window it opened under `frame` (`desk-drawn`,
+   *  `desk-tabs`): what it gets, or null while one is open under that name —
+   *  that one is the Desk. `features`, what it opened it with, places another. */
+  drawnOptions(frame: string = DESK_FRAME, features = ""): BrowserWindowConstructorOptions | null {
+    if (isKeptDesk(frame)) {
+      if (this.page) return null;
+      return {
+        ...this.options(this.placeFor()),
+        // Made out of sight: the main page brings it up with a tab in it.
+        show: false,
+        webPreferences: DRAWN_PREFERENCES,
+      };
+    }
+    const there = this.more.get(frame);
+    if (there && !there.isDestroyed()) return null;
     return {
-      ...this.options(),
-      // Made out of sight: the main page brings it up with a tab in it.
-      show: false,
-      // The main page's session, to write in it; its sites are `<webview>`s
-      // of it (security.ts decides which). No preload: it has no host.
-      webPreferences: { partition: PARTITION, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: true, webviewTag: true },
+      ...this.options(this.placeMore(features)),
+      // Opened on a drop, the tab in it: up at once.
+      show: true,
+      webPreferences: DRAWN_PREFERENCES,
     };
   }
 
-  /** The window the main page just opened under `DESK_FRAME`: the Desk. */
-  adopt(win: BrowserWindow): void {
+  /** The window the main page just opened under `frame`: the kept Desk
+   *  (`DESK_FRAME`), or another (`desk-tabs`). */
+  adopt(win: BrowserWindow, frame: string = DESK_FRAME): void {
+    if (!isKeptDesk(frame)) return this.adoptMore(win, frame);
     if (this.page) {
       win.destroy();
       return;
     }
     this.drawn = true;
-    this.setUp(win);
+    this.setUp(win, DESK_FRAME);
+    this.drawnSetUp(win, () => this.close());
+    const shell = this.shell;
+    // Closed by the person, it is put away, and the main page empties it.
+    win.on("close", (e) => {
+      if (this.ending || shell.quitting) return;
+      e.preventDefault();
+      if (this.putAway(win, () => this.close())) {
+        shell.emit("desk-window", "hidden");
+        this.deskEvent({ frame: DESK_FRAME, state: "hidden" });
+      }
+    });
+    if (this.showOnAdopt) this.control("show");
+  }
+
+  /** Another Desk (`desk-tabs`): drawn as the kept one is, but never put away —
+   *  closed, it ends, and the main page hears its document go (`pagehide`).
+   *  Where it was left isn't kept: the next is opened where a tab is dropped. */
+  private adoptMore(win: BrowserWindow, frame: string): void {
+    const there = this.more.get(frame);
+    if (there && !there.isDestroyed()) {
+      win.destroy();
+      return;
+    }
+    this.more.set(frame, win);
+    log("desk window opened (drawn):", frame);
+    this.dress(win, frame);
+    this.drawnSetUp(win, () => {
+      if (!win.isDestroyed()) win.close();
+    });
+    win.once("closed", () => {
+      if (this.more.get(frame) === win) this.more.delete(frame);
+    });
+  }
+
+  /** What every window the main page draws a Desk in is: about:blank for
+   *  good, at the main page's size, gone with the main page (`end`). */
+  private drawnSetUp(win: BrowserWindow, end: () => void): void {
     // Its lights are the ones the page draws at the head of its strip.
     if (this.os === "macos") win.setWindowButtonVisibility(false);
     const page = win.webContents;
     const shell = this.shell;
+    attachContextMenu(page, shell);
+    // A tab held out of its window lands on the one used last (deskDrag.ts).
+    watchFocus(win);
     // It is about:blank and stays so; a link pressed in it is a link, as on
     // the main page (a tab, the system's, a download), never a navigation.
     page.on("will-navigate", (e, url) => {
@@ -171,9 +263,9 @@ export class DeskWindow {
     // What drew it goes (a reload, signing out, a crash): so does it.
     const main = shell.page;
     const away = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
-      if (details.isMainFrame && !details.isSameDocument) this.close();
+      if (details.isMainFrame && !details.isSameDocument) end();
     };
-    const gone = () => this.close();
+    const gone = () => end();
     if (main && !main.isDestroyed()) {
       main.on("did-start-navigation", away);
       main.on("render-process-gone", gone);
@@ -187,50 +279,60 @@ export class DeskWindow {
     }
     // The main page's size, not one of its own.
     if (main && !main.isDestroyed()) page.setZoomFactor(main.getZoomFactor());
-    // Closed by the person, it is put away, and the main page empties it.
-    win.on("close", (e) => {
-      if (this.ending || shell.quitting) return;
-      e.preventDefault();
-      if (this.putAway()) shell.emit("desk-window", "hidden");
-    });
-    if (this.showOnAdopt) this.control("show");
   }
 
-  /** Out of sight, kept for the next open; in full screen (which a hidden
-   *  window would leave as an empty Space on macOS) it ends instead. False
-   *  when it ended. */
-  private putAway(): boolean {
-    const w = this.win;
-    if (!w || w.isDestroyed()) return false;
+  /** Out of sight; in full screen (which a hidden window would leave as an
+   *  empty Space on macOS) it ends instead (`end`). False when it ended. */
+  private putAway(w: BrowserWindow, end: () => void): boolean {
+    if (w.isDestroyed()) return false;
     if (w.isFullScreen()) {
-      this.close();
+      end();
       return false;
     }
     w.hide();
     return true;
   }
 
-  /** What the main page asks of the window it draws (`desk-drawn`). */
-  control(action: DeskAction): void {
+  /** What the main page asks of a window it draws (`desk-drawn`): the kept
+   *  one, or another by its frame name (`desk-tabs`). */
+  control(action: DeskAction, frame: string = DESK_FRAME): void {
+    if (!isKeptDesk(frame)) {
+      const w = this.more.get(frame);
+      if (w && !w.isDestroyed()) this.act(w, action, () => w.close());
+      return;
+    }
     const w = this.win;
     this.showOnAdopt = action === "show" && !w;
     if (!this.drawn || !w || w.isDestroyed()) return;
+    this.act(w, action, () => this.close());
+  }
+
+  /** One of a drawn Desk's lights; `end` is how that one ends. */
+  private act(w: BrowserWindow, action: DeskAction, end: () => void): void {
     if (action === "show") {
       if (w.isMinimized()) w.restore();
       w.show();
       w.focus();
-    } else if (action === "hide") this.putAway();
-    else if (action === "close") this.close();
+    } else if (action === "hide") this.putAway(w, end);
+    else if (action === "close") end();
     else if (action === "minimize") w.minimize();
     else if (action === "fullscreen") w.setFullScreen(!w.isFullScreen());
     else if (w.isMaximized()) w.unmaximize();
     else w.maximize();
   }
 
-  /** A shortcut pressed on one of its sites (shell.ts `siteCommand`). */
-  command(cmd: string): void {
-    if (this.drawn) this.shell.emit("desk-command", cmd as HostCommand);
-    else this.emit("command", cmd);
+  /** A shortcut pressed on one of its sites (shell.ts `siteCommand`); `host`
+   *  is the document whose tab the site is. */
+  command(cmd: string, host: WebContents): void {
+    const frame = this.frameOf(host);
+    if (!frame) return this.emit("command", cmd);
+    if (isKeptDesk(frame)) this.shell.emit("desk-command", cmd as HostCommand);
+    this.deskEvent({ frame, command: cmd as HostCommand });
+  }
+
+  /** One drawn Desk's moment, to the main page (`desk-tabs`). */
+  private deskEvent(e: DeskEvent): void {
+    this.shell.emit("desk-event", JSON.stringify(e));
   }
 
   subscribe(name: HostEventName): void {
@@ -274,12 +376,22 @@ export class DeskWindow {
     return cascadedBounds(from, 0, DESK_SIZE, screen.getDisplayMatching(from).workArea);
   }
 
-  private options(): BrowserWindowConstructorOptions {
+  /** Another Desk (`desk-tabs`): where the page dropped the tab, as big as
+   *  the kept one is (or was left), wholly on a display. */
+  private placeMore(features: string): Bounds {
+    const kept = this.drawn && this.win && !this.win.isDestroyed() ? this.win.getNormalBounds() : readDeskWindow(this.file);
+    const main = this.shell.window;
+    const from = main && !main.isDestroyed() ? main.getBounds() : screen.getPrimaryDisplay().workArea;
+    const areas = screen.getAllDisplays().map((d) => d.workArea);
+    return placeDesk(readOpenFeatures(features), kept ?? DESK_SIZE, areas, from);
+  }
+
+  private options(place: Bounds): BrowserWindowConstructorOptions {
     const mac = this.os === "macos";
     // Cut as the main window is, when it is (window.ts, chatWindows.ts).
     const cut = mac && readWindowCorners(app.getPath("userData"));
     return {
-      ...this.placeFor(),
+      ...place,
       minWidth: MIN_SIZE.width,
       minHeight: MIN_SIZE.height,
       title: "Desk",
@@ -298,14 +410,14 @@ export class DeskWindow {
     const os = capsFor(this.os);
     const prefs = pageWebPreferences(shell, this.os, DESK_WINDOW_CAPS.filter((c) => os.includes(c)));
     const win = new BrowserWindow({
-      ...this.options(),
+      ...this.options(this.placeFor()),
       webPreferences: {
         ...prefs,
         additionalArguments: [...(prefs.additionalArguments ?? []), "--mafold-desk=1"],
       },
     });
     this.drawn = false;
-    this.setUp(win);
+    this.setUp(win, null);
     const page = win.webContents;
 
     guardMainNavigation(page, shell, offlineUrl());
@@ -333,43 +445,12 @@ export class DeskWindow {
     void page.loadURL(url);
   }
 
-  /** What either kind of Desk window is: placed where it was left, grounded and
-   *  cut as the main window, its full screen told, one at most. */
-  private setUp(win: BrowserWindow): void {
-    const mac = this.os === "macos";
-    const page = win.webContents;
+  /** What either kind of the one Desk window is (its own page, or the kept
+   *  drawn one: `frame`): dressed, and placed where it was left. */
+  private setUp(win: BrowserWindow, frame: string | null): void {
     this.win = win;
-    log(this.drawn ? "desk window opened (drawn)" : "desk window opened");
-    const cut = mac && readWindowCorners(app.getPath("userData")) ? windowCut() : null;
-    if (this.drawn) attachContextMenu(page, this.shell);
-
-    const reground = () => {
-      if (win.isDestroyed()) return;
-      if (cut) win.contentView.setBackgroundColor(ground());
-      else win.setBackgroundColor(ground());
-    };
-    reground();
-    nativeTheme.on("updated", reground);
-    if (cut) {
-      cut(win, WINDOW_CORNER);
-      win.invalidateShadow();
-    }
-    // Full screen takes the page's lights away, as in the main window.
-    if (mac) {
-      const windowState = () => {
-        if (cut) {
-          cut(win, win.isFullScreen() ? 0 : WINDOW_CORNER);
-          win.invalidateShadow();
-        }
-        const state = win.isFullScreen() ? "fullscreen" : "windowed";
-        // Drawn: the page's lights go in full screen, the system's come.
-        if (this.drawn) win.setWindowButtonVisibility(win.isFullScreen());
-        if (this.drawn) this.shell.emit("desk-window", state);
-        else if (!page.isDestroyed() && this.subscribed.has("window")) page.send(IPC.event, { name: "window", payload: state });
-      };
-      win.on("enter-full-screen", windowState);
-      win.on("leave-full-screen", windowState);
-    }
+    log(frame ? "desk window opened (drawn)" : "desk window opened");
+    this.dress(win, frame);
 
     let saveTimer: NodeJS.Timeout | null = null;
     const save = () => {
@@ -386,7 +467,6 @@ export class DeskWindow {
       save();
     });
     win.once("closed", () => {
-      nativeTheme.off("updated", reground);
       if (this.win === win) {
         this.win = null;
         this.drawn = false;
@@ -398,4 +478,48 @@ export class DeskWindow {
       this.inbox.take();
     });
   }
+
+  /** What every Desk window is: grounded and cut as the main window, its full
+   *  screen told — to its own page, or (drawn, `frame`) to the main page. */
+  private dress(win: BrowserWindow, frame: string | null): void {
+    const mac = this.os === "macos";
+    const page = win.webContents;
+    const cut = mac && readWindowCorners(app.getPath("userData")) ? windowCut() : null;
+
+    const reground = () => {
+      if (win.isDestroyed()) return;
+      if (cut) win.contentView.setBackgroundColor(ground());
+      else win.setBackgroundColor(ground());
+    };
+    reground();
+    nativeTheme.on("updated", reground);
+    win.once("closed", () => nativeTheme.off("updated", reground));
+    if (cut) {
+      cut(win, WINDOW_CORNER);
+      win.invalidateShadow();
+    }
+    // Full screen takes the page's lights away, as in the main window. The
+    // lights are macOS's; a drawn Desk's `desk-event` is told everywhere.
+    const windowState = () => {
+      const full = win.isFullScreen();
+      if (cut) {
+        cut(win, full ? 0 : WINDOW_CORNER);
+        win.invalidateShadow();
+      }
+      const state = full ? "fullscreen" : "windowed";
+      if (frame) {
+        // Drawn: the page's lights go in full screen, the system's come.
+        if (mac) win.setWindowButtonVisibility(full);
+        if (mac && isKeptDesk(frame)) this.shell.emit("desk-window", state);
+        this.deskEvent({ frame, state });
+      } else if (mac && !page.isDestroyed() && this.subscribed.has("window")) page.send(IPC.event, { name: "window", payload: state });
+    };
+    win.on("enter-full-screen", windowState);
+    win.on("leave-full-screen", windowState);
+  }
 }
+
+/** A Desk the main page draws (`desk-drawn`, `desk-tabs`): the main page's
+ *  session, to write in it; its sites are `<webview>`s of it (security.ts
+ *  decides which). No preload: it has no host. */
+const DRAWN_PREFERENCES = { partition: PARTITION, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: true, webviewTag: true };

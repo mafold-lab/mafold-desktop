@@ -8,6 +8,7 @@ import { shell as electronShell, webContents as electronWebContents, type BaseWi
 
 import type { BrowserProfiles } from "./browserProfiles";
 import type { ChatWindows } from "./chatWindows";
+import type { DeskDragLayer } from "./deskDrag";
 import type { DeskWindow } from "./deskWindow";
 import type { OpenApps } from "./openApp";
 import { openSavedFile } from "./openFile";
@@ -34,6 +35,8 @@ export class Shell {
   chats: ChatWindows | null = null;
   /** The Desk's own window (deskWindow.ts). */
   desk: DeskWindow | null = null;
+  /** Where a tab held out of its window is drawn (deskDrag.ts). */
+  deskDrag: DeskDragLayer | null = null;
   /** The tabs the person let an agent use (siteAgent.ts). */
   siteAgents: SiteAgents | null = null;
   /** Sites on tabs asking to open another program (openApp.ts). */
@@ -224,7 +227,7 @@ export class Shell {
   /** A site's shortcut (sites.ts): to the page whose tab it is. */
   siteCommand(from: WebContents, cmd: string): void {
     const host = from.hostWebContents;
-    if (host && this.desk?.hosts(host)) this.desk.command(cmd);
+    if (host && this.desk?.hosts(host)) this.desk.command(cmd, host);
     else this.emit("command", cmd);
   }
 

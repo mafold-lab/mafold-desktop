@@ -14,6 +14,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import {
   HOST_CAPS,
   IPC,
+  isDeskFrame,
   type AdoptCheck,
   type AdoptResult,
   type Appearance,
@@ -30,6 +31,9 @@ import {
   type DaemonEnableResult,
   type DaemonStatus,
   type DeskAction,
+  type DeskDragAction,
+  type DeskEvent,
+  type DeskPointer,
   type OpenFileResult,
   type DeskOpen,
   type DiagnoseResult,
@@ -128,7 +132,15 @@ if (webOrigin && window.location.origin === webOrigin) {
           closeDesk: () => ipcRenderer.send(IPC.closeDesk),
         }
       : null),
-    ...(caps.includes("desk-drawn") ? { deskControl: (action: DeskAction) => ipcRenderer.send(IPC.deskControl, action) } : null),
+    ...(caps.includes("desk-drawn")
+      ? { deskControl: (action: DeskAction, frame?: string) => (frame === undefined ? ipcRenderer.send(IPC.deskControl, action) : ipcRenderer.send(IPC.deskControl, action, frame)) }
+      : null),
+    ...(caps.includes("desk-tabs")
+      ? {
+          deskDrag: (action: DeskDragAction) => ipcRenderer.send(IPC.deskDrag, action),
+          deskPointer: (screenX: number, screenY: number): Promise<DeskPointer | null> => ipcRenderer.invoke(IPC.deskPointer, screenX, screenY),
+        }
+      : null),
     ...(caps.includes("open-app")
       ? { answerOpenApp: (id: string, open: boolean, always: boolean) => ipcRenderer.send(IPC.answerOpenApp, id, open === true, always === true) }
       : null),
@@ -219,9 +231,15 @@ if (webOrigin && window.location.origin === webOrigin) {
         return subscribe(name, (p) => {
           if (typeof p !== "string") return;
           try {
-            const a = JSON.parse(p) as { id?: unknown; app?: unknown; origin?: unknown; desk?: unknown };
+            const a = JSON.parse(p) as { id?: unknown; app?: unknown; origin?: unknown; desk?: unknown; frame?: unknown };
             if (typeof a.id === "string" && typeof a.app === "string" && typeof a.origin === "string") {
-              (cb as unknown as (a: OpenAppAsk) => void)({ id: a.id, app: a.app, origin: a.origin, ...(a.desk === true ? { desk: true as const } : {}) });
+              (cb as unknown as (a: OpenAppAsk) => void)({
+                id: a.id,
+                app: a.app,
+                origin: a.origin,
+                ...(a.desk === true ? { desk: true as const } : {}),
+                ...(a.desk === true && typeof a.frame === "string" && isDeskFrame(a.frame) ? { frame: a.frame } : {}),
+              });
             }
           } catch {
             /* a malformed frame is dropped */
@@ -234,6 +252,21 @@ if (webOrigin && window.location.origin === webOrigin) {
           try {
             const e = JSON.parse(p) as { grant?: unknown; kind?: unknown };
             if (typeof e.grant === "string" && (e.kind === "input" || e.kind === "ended")) (cb as unknown as (e: SiteAgentEvent) => void)({ grant: e.grant, kind: e.kind });
+          } catch {
+            /* a malformed frame is dropped */
+          }
+        });
+      }
+      // `desk-tabs`: one drawn Desk's state or shortcut, as JSON.
+      if (name === "desk-event") {
+        return subscribe(name, (p) => {
+          if (typeof p !== "string") return;
+          try {
+            const e = JSON.parse(p) as { frame?: unknown; state?: unknown; command?: unknown };
+            if (typeof e.frame !== "string" || !isDeskFrame(e.frame)) return;
+            const deliver = cb as unknown as (e: DeskEvent) => void;
+            if (e.state === "hidden" || e.state === "fullscreen" || e.state === "windowed") deliver({ frame: e.frame, state: e.state });
+            else if (typeof e.command === "string") deliver({ frame: e.frame, command: e.command as HostCommand });
           } catch {
             /* a malformed frame is dropped */
           }
