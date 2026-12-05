@@ -260,19 +260,20 @@ export class DeskWindow {
       else log("refused desk navigation:", redact(url));
     });
     page.on("will-redirect", (e) => e.preventDefault());
-    // What drew it goes (a reload, signing out, a crash): so does it.
+    // What drew it goes (a reload, signing out, a crash): so does it. Gone is
+    // a new document in the main window (`did-navigate`, the main frame's
+    // alone), not one starting: a leaving the shell stops (security.ts, a link
+    // handed off) starts one too, and the page that drew it stays (ops 12-05,
+    // a checkout that ended the Desk it was opening on).
     const main = shell.page;
-    const away = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
-      if (details.isMainFrame && !details.isSameDocument) end();
-    };
     const gone = () => end();
     if (main && !main.isDestroyed()) {
-      main.on("did-start-navigation", away);
+      main.on("did-navigate", gone);
       main.on("render-process-gone", gone);
       main.once("destroyed", gone);
       win.once("closed", () => {
         if (main.isDestroyed()) return;
-        main.off("did-start-navigation", away);
+        main.off("did-navigate", gone);
         main.off("render-process-gone", gone);
         main.off("destroyed", gone);
       });

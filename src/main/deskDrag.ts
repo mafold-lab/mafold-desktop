@@ -115,21 +115,19 @@ export class DeskDragLayer {
       log("refused drag layer navigation:", redact(url));
     });
     page.on("will-redirect", (e) => e.preventDefault());
-    // What drew it goes (a reload, signing out, a crash): so does it.
+    // What drew it goes (a reload, signing out, a crash): so does it — on a
+    // new document, not one starting (deskWindow.ts `drawnSetUp`).
     const main = shell.page;
     const end = () => {
       if (!win.isDestroyed()) win.close();
     };
-    const away = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
-      if (details.isMainFrame && !details.isSameDocument) end();
-    };
     if (main && !main.isDestroyed()) {
-      main.on("did-start-navigation", away);
+      main.on("did-navigate", end);
       main.on("render-process-gone", end);
       main.once("destroyed", end);
       win.once("closed", () => {
         if (main.isDestroyed()) return;
-        main.off("did-start-navigation", away);
+        main.off("did-navigate", end);
         main.off("render-process-gone", end);
         main.off("destroyed", end);
       });
