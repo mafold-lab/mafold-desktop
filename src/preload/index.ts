@@ -35,6 +35,8 @@ import {
   type DeskEvent,
   type DeskPointer,
   type OpenFileResult,
+  type ProcessRow,
+  type ProcessSample,
   type DeskOpen,
   type DiagnoseResult,
   type HostCap,
@@ -158,6 +160,12 @@ if (webOrigin && window.location.origin === webOrigin) {
       : null),
     ...(caps.includes("site-freeze")
       ? { freezeSite: (tab: number, frozen: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.siteFreeze, tab, frozen) }
+      : null),
+    ...(caps.includes("process-metrics")
+      ? {
+          processMetrics: (): Promise<ProcessRow[]> => ipcRenderer.invoke(IPC.processMetrics),
+          processHistory: (): Promise<ProcessSample[]> => ipcRenderer.invoke(IPC.processHistory),
+        }
       : null),
     ...(caps.includes("site-signin") ? { setSiteSignIn: (s: SiteSignIn) => ipcRenderer.send(IPC.setSiteSignIn, s) } : null),
     ...(caps.includes("download-files")

@@ -253,6 +253,15 @@ export const HOST_CAPS = [
   // downloading, ready, error) and `update` (restart into it, check now). Only
   // the shell has a version to install: the page updates by being the live site.
   "update",
+  // `process-metrics` — Settings ▸ Performance (flag perfPanel, ops 12-07)
+  // shows what each of the app's processes costs: `processMetrics()` answers
+  // with one `ProcessRow` per process the shell has (its own, the GPU's, a
+  // window's page, a site's tab) — what it is, its CPU and its memory. A
+  // site's tab says only its site, never the page it is on; a conversation's
+  // own window says which conversation. The shell samples them every
+  // PROCESS_SAMPLE_MS from launch whether or not anyone asks (ops 12-07
+  // 「需要自啟動來採樣」), and `processHistory()` hands over the last hour.
+  "process-metrics",
 ] as const;
 
 export type HostCap = (typeof HOST_CAPS)[number];
@@ -1158,6 +1167,31 @@ export interface HostShare {
   skipped: number;
 }
 
+/** `process-metrics`: one of the app's processes, as Settings ▸ Performance
+ *  lists it. `kind`: the shell's own ("main"), the GPU's, a window's page (the
+ *  main window, a conversation's, the Desk), a site on a tab, or a helper the
+ *  system runs for it ("other"). `site`: a tab's site, nothing else. `cpu`:
+ *  percent of one core since the last ask; `memoryKb`: its working set. */
+export interface ProcessRow {
+  pid: number;
+  kind: "main" | "gpu" | "page" | "chat" | "desk" | "site" | "other";
+  site?: string;
+  /** A conversation's own window: that conversation, and the channel if it is one channel's. */
+  conv?: string;
+  channel?: string;
+  cpu: number;
+  memoryKb: number;
+}
+
+/** `process-metrics`: the processes at one moment of the shell's sampling. */
+export interface ProcessSample {
+  at: number;
+  rows: ProcessRow[];
+}
+/** How often the shell samples its processes, and how many samples it keeps (an hour). */
+export const PROCESS_SAMPLE_MS = 5000;
+export const PROCESS_SAMPLES_KEPT = 720;
+
 export interface MafoldHost {
   readonly kind: "desktop";
   /** The shell's own version (not the web's). */
@@ -1289,6 +1323,10 @@ export interface MafoldHost {
    *  `tab` is the site's `<webview>` (`getWebContentsId()`). False: not one of
    *  the page's site tabs, or it is gone. */
   freezeSite?(tab: number, frozen: boolean): Promise<boolean>;
+  /** `process-metrics` only: see the cap. Empty when the shell can't tell. */
+  processMetrics?(): Promise<ProcessRow[]>;
+  /** `process-metrics` only: the shell's samples since launch, the last hour, oldest first. */
+  processHistory?(): Promise<ProcessSample[]>;
   /** `site-signin` only — check the cap; an older shell has no such method.
    *  Said on every load and every change; the last word holds. */
   setSiteSignIn?(s: SiteSignIn): void;
@@ -1531,6 +1569,8 @@ export const IPC = {
   downloadsShow: "mafold-host:downloads-show",
   downloadsSaveAs: "mafold-host:downloads-save-as",
   downloadsOpen: "mafold-host:downloads-open",
+  processMetrics: "mafold-host:process-metrics",
+  processHistory: "mafold-host:process-history",
   /** main → renderer */
   event: "mafold-host:event",
 } as const;

@@ -23,6 +23,7 @@ import { log, redact } from "./log";
 import { PendingAuth } from "./oauth";
 import { appLinkScheme, isExternalUrl } from "./policy";
 import { siteSessionOf } from "./siteSessions";
+import type { ProcessSampler } from "./processMetrics";
 import { IPC, SITE_INCOGNITO_PARTITION, type HostEventEnvelope, type HostEventName, type OpenFileResult, type ProfileLink, type UnreadSummary } from "../shared/desktopHost.generated";
 
 export class Shell {
@@ -41,6 +42,8 @@ export class Shell {
   siteAgents: SiteAgents | null = null;
   /** Sites on tabs asking to open another program (openApp.ts). */
   openApps: OpenApps | null = null;
+  /** The app's processes, sampled from launch (processMetrics.ts). */
+  processes: ProcessSampler | null = null;
   /** The person's Chrome and Safari profiles brought in (browserProfiles/);
    *  macOS only. */
   browserProfiles: BrowserProfiles | null = null;

@@ -20,6 +20,7 @@ import { DeskWindow } from "./deskWindow";
 import { APP_ID, resolveConfig } from "./config";
 import { attachContextMenu } from "./contextMenu";
 import { OpenApps } from "./openApp";
+import { ProcessSampler } from "./processMetrics";
 import { coverBounds, coverUp } from "./cover";
 import { cliPaths } from "./daemon/cli";
 import { confirmText, DaemonManager } from "./daemon/manager";
@@ -144,6 +145,8 @@ if (!app.requestSingleInstanceLock()) {
     });
     // A site on a tab asking to open another program (cap `open-app`).
     s.openApps = new OpenApps(s);
+    // Settings ▸ Performance (cap `process-metrics`): sampled from launch.
+    s.processes = new ProcessSampler(s);
     const userData = app.getPath("userData");
     // The files the page handed over to save (cap `download-files`): a
     // Download already done shows where it went, after a restart too.

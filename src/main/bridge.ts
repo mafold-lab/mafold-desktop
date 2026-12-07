@@ -14,6 +14,7 @@ import { RateLimit } from "./limits";
 import { log } from "./log";
 import { notifyPermission, openNotifySettings, showNotification, testNotification } from "./notify";
 import { originOf } from "./policy";
+import { readProcessRows } from "./processMetrics";
 import { isSavedToken } from "./savedFiles";
 import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
@@ -44,6 +45,8 @@ import {
   type NotifyPermission,
   type OpenFileResult,
   type OAuthResult,
+  type ProcessRow,
+  type ProcessSample,
   type RuntimeLoginResult,
   type RuntimeLoginStart,
   type SiteAgentActResult,
@@ -212,6 +215,10 @@ export function registerBridge(
   });
 
   handle<boolean>(IPC.siteDataClear, () => clearSiteData(), false);
+
+  // Settings ▸ Performance (cap `process-metrics`, processMetrics.ts).
+  handle<ProcessRow[]>(IPC.processMetrics, () => readProcessRows(shell), []);
+  handle<ProcessSample[]>(IPC.processHistory, () => shell.processes?.history() ?? [], []);
 
   // A Download the page handed over (cap `download-files`, savedFiles.ts):
   // the page holds a token for each, never a path.

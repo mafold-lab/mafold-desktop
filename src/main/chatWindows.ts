@@ -145,6 +145,16 @@ export class ChatWindows {
     return this.windows.has(conv) ? { conv } : null;
   }
 
+  /** What a conversation's own window shows, if `contents` is one. */
+  targetOf(contents: WebContents): ChatTarget | null {
+    for (const [key, w] of this.windows) {
+      if (w.isDestroyed() || w.webContents !== contents) continue;
+      const [conv, channel] = key.split("/");
+      return channel ? { conv, channel } : { conv };
+    }
+    return null;
+  }
+
   owns(contents: WebContents): boolean {
     for (const w of this.windows.values()) if (!w.isDestroyed() && w.webContents === contents) return true;
     return false;
