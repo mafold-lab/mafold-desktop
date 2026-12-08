@@ -45,6 +45,7 @@ import {
   type NotifyPermission,
   type OpenFileResult,
   type OAuthResult,
+  type PerfLogInfo,
   type ProcessRow,
   type ProcessSample,
   type RuntimeLoginResult,
@@ -219,6 +220,15 @@ export function registerBridge(
   // Settings ▸ Performance (cap `process-metrics`, processMetrics.ts).
   handle<ProcessRow[]>(IPC.processMetrics, () => readProcessRows(shell), []);
   handle<ProcessSample[]>(IPC.processHistory, () => shell.processes?.history() ?? [], []);
+
+  // The performance log (cap `perf-log`, perfLog.ts): on and off, its size and
+  // its folder from the main page; where each window is from its own page.
+  on(IPC.perfLogSet, (_e, v) => shell.perfLog?.set(v === true));
+  handle<PerfLogInfo | null>(IPC.perfLogInfo, () => shell.perfLog?.info() ?? null, null);
+  on(IPC.perfLogShow, () => shell.perfLog?.show());
+  ipcMain.on(IPC.perfLogState, (e, v) => {
+    if (fromOurPage(shell, e) || fromChatWindow(shell, e) || fromDesk(shell, e)) shell.perfLog?.state(e.sender, v);
+  });
 
   // A Download the page handed over (cap `download-files`, savedFiles.ts):
   // the page holds a token for each, never a path.

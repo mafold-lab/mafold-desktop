@@ -35,6 +35,8 @@ import {
   type DeskEvent,
   type DeskPointer,
   type OpenFileResult,
+  type PerfLogInfo,
+  type PerfPageState,
   type ProcessRow,
   type ProcessSample,
   type DeskOpen,
@@ -165,6 +167,16 @@ if (webOrigin && window.location.origin === webOrigin) {
       ? {
           processMetrics: (): Promise<ProcessRow[]> => ipcRenderer.invoke(IPC.processMetrics),
           processHistory: (): Promise<ProcessSample[]> => ipcRenderer.invoke(IPC.processHistory),
+        }
+      : null),
+    ...(caps.includes("perf-log")
+      ? {
+          perfLog: {
+            set: (on: boolean) => ipcRenderer.send(IPC.perfLogSet, on === true),
+            state: (st: PerfPageState) => ipcRenderer.send(IPC.perfLogState, st),
+            info: (): Promise<PerfLogInfo | null> => ipcRenderer.invoke(IPC.perfLogInfo),
+            show: () => ipcRenderer.send(IPC.perfLogShow),
+          },
         }
       : null),
     ...(caps.includes("site-signin") ? { setSiteSignIn: (s: SiteSignIn) => ipcRenderer.send(IPC.setSiteSignIn, s) } : null),

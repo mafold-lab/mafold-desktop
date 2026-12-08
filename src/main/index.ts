@@ -20,6 +20,7 @@ import { DeskWindow } from "./deskWindow";
 import { APP_ID, resolveConfig } from "./config";
 import { attachContextMenu } from "./contextMenu";
 import { OpenApps } from "./openApp";
+import { PerfLog } from "./perfLog";
 import { ProcessSampler } from "./processMetrics";
 import { coverBounds, coverUp } from "./cover";
 import { cliPaths } from "./daemon/cli";
@@ -148,6 +149,9 @@ if (!app.requestSingleInstanceLock()) {
     // Settings ▸ Performance (cap `process-metrics`): sampled from launch.
     s.processes = new ProcessSampler(s);
     const userData = app.getPath("userData");
+    // The performance log (cap `perf-log`): on from launch once the page has
+    // turned it on, kept on this computer for a week.
+    s.perfLog = new PerfLog(s, userData);
     // The files the page handed over to save (cap `download-files`): a
     // Download already done shows where it went, after a restart too.
     s.savedFiles = new SavedFiles(userData);

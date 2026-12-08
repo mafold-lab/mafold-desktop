@@ -262,6 +262,15 @@ export const HOST_CAPS = [
   // PROCESS_SAMPLE_MS from launch whether or not anyone asks (ops 12-07
   // 「需要自啟動來採樣」), and `processHistory()` hands over the last hour.
   "process-metrics",
+  // `perf-log` — the performance log (flag perfPanel, ops 12-09 「日志弄到非常
+  // 非常详细 以及更精准的采样 然后保存7天 … 1GB就都能接受」): the shell writes
+  // what the app costs, second by second, into a folder of its own on this
+  // computer, PERF_LOG_DAYS days of it, at most PERF_LOG_MAX_BYTES. The main
+  // page turns it on and off (`perfLog.set`, from the flag) and reads its size
+  // (`perfLog.info`); every window's page says where it is and what runs on it
+  // every PERF_PAGE_MS (`perfLog.state`, PerfPageState). Nothing in it leaves
+  // the computer; `perfLog.show` opens the folder.
+  "perf-log",
 ] as const;
 
 export type HostCap = (typeof HOST_CAPS)[number];
@@ -271,13 +280,13 @@ export type HostCap = (typeof HOST_CAPS)[number];
  *  doesn't turn to Web Push; the shell drops it, the main window notifies. Its
  *  lights and its corners are the page's, as the main window's are (macOS: the
  *  shell drops the caps that OS lacks). */
-export const CHAT_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "chat-windows", "chat-channel-windows", "chat-window-return", "window-controls", "window-arrange", "window-corners"];
+export const CHAT_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "chat-windows", "chat-channel-windows", "chat-window-return", "window-controls", "window-arrange", "window-corners", "perf-log"];
 
 /** What the Desk's window offers (`desk-window`): its sites and its lights.
  *  `notify` as in a conversation's window: the page doesn't turn to Web Push,
  *  and the main window notifies. An agent using a tab, a tab put away, the
  *  sites' sign-in and everything about this computer stay the main window's. */
-export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "site-profiles", "open-app", "window-controls", "window-arrange", "window-corners"];
+export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "site-profiles", "open-app", "window-controls", "window-arrange", "window-corners", "perf-log"];
 
 /** One thing for the Desk (`openDesk`, `on("desk-open")`): a link, as a tab of
  *  the sites' own, incognito, or in a browser profile — or a file, which the
@@ -1192,6 +1201,65 @@ export interface ProcessSample {
 export const PROCESS_SAMPLE_MS = 5000;
 export const PROCESS_SAMPLES_KEPT = 720;
 
+/** `perf-log`: how many days the log keeps (today counts), and the most it may
+ *  take on disk — the oldest day goes first. */
+export const PERF_LOG_DAYS = 7;
+export const PERF_LOG_MAX_BYTES = 1024 ** 3;
+/** `perf-log`: how often a window's page says where it is (and whenever it is
+ *  shown, hidden, focused or left). */
+export const PERF_PAGE_MS = 5000;
+
+/** `perf-log`: animations running on a page, one row per name and element:
+ *  `el` names the element as a selector would (tag#id.class[data-testid]),
+ *  `n` how many such, `inf` whether it never ends, `ms` one iteration. */
+export interface PerfAnim {
+  name: string;
+  el: string;
+  n: number;
+  inf: boolean;
+  ms: number;
+}
+
+/** `perf-log`: what a window's page says about itself. Ids only: which
+ *  conversation and channel, never what is in them. */
+export interface PerfPageState {
+  /** The page's name for its window: "main", "desk", "chat:<conv>". */
+  key: string;
+  conv: string | null;
+  channel: string | null;
+  /** What else is open in it: an app or site page beside or over the chat,
+   *  the Desk's page, an app over everything ("page:pane:site:x.com", "desk:2",
+   *  "overlay:<app>"). */
+  open: string[];
+  /** document.visibilityState is "visible" (a covered or minimized window is not). */
+  visible: boolean;
+  focused: boolean;
+  /** Replies still being written: in the open conversation, and in any the page has loaded. */
+  liveHere: number;
+  liveAll: number;
+  anims: PerfAnim[];
+  /** Frames and site tabs in view, by origin ("srcdoc" for a card's own document). */
+  frames: { origin: string; n: number }[];
+  /** Site tabs this page keeps (`<webview>`), in view or not. */
+  webviews: number;
+  /** Elements on the page, and the JavaScript heap (MB; null where unknown). */
+  nodes: number;
+  heapMb: number | null;
+  /** Long animation frames since the last state: how many, their total and
+   *  the worst (ms), and the script that ran longest in the worst. */
+  loaf: { n: number; ms: number; worst: number; what?: string };
+}
+
+/** `perf-log`: the log as the main page shows it in Settings ▸ Performance. */
+export interface PerfLogInfo {
+  on: boolean;
+  /** On disk, all days together. */
+  bytes: number;
+  days: number;
+  /** The oldest kept day, as Date.now() at its start; null with nothing kept. */
+  since: number | null;
+}
+
 export interface MafoldHost {
   readonly kind: "desktop";
   /** The shell's own version (not the web's). */
@@ -1327,6 +1395,14 @@ export interface MafoldHost {
   processMetrics?(): Promise<ProcessRow[]>;
   /** `process-metrics` only: the shell's samples since launch, the last hour, oldest first. */
   processHistory?(): Promise<ProcessSample[]>;
+  /** `perf-log` only: see the cap. `set`, `info` and `show` answer the main
+   *  page alone; `state` any window's. */
+  perfLog?: {
+    set(on: boolean): void;
+    state(s: PerfPageState): void;
+    info(): Promise<PerfLogInfo | null>;
+    show(): void;
+  };
   /** `site-signin` only — check the cap; an older shell has no such method.
    *  Said on every load and every change; the last word holds. */
   setSiteSignIn?(s: SiteSignIn): void;
@@ -1571,6 +1647,10 @@ export const IPC = {
   downloadsOpen: "mafold-host:downloads-open",
   processMetrics: "mafold-host:process-metrics",
   processHistory: "mafold-host:process-history",
+  perfLogSet: "mafold-host:perf-log-set",
+  perfLogState: "mafold-host:perf-log-state",
+  perfLogInfo: "mafold-host:perf-log-info",
+  perfLogShow: "mafold-host:perf-log-show",
   /** main → renderer */
   event: "mafold-host:event",
 } as const;

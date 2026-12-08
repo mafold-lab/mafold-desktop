@@ -68,8 +68,9 @@ test("the page opens a conversation in its own window, which knows what it is", 
   expect(await solo.evaluate(() => mafoldHost.soloChat)).toBe(A);
   expect(await solo.evaluate(() => mafoldHost.soloChannel)).toBeUndefined();
   // On macOS it has no title bar: the page draws the lights and moves the window.
+  // It tells the performance log what it shows, like the main page (perf-log).
   const mac = process.platform === "darwin" ? ["window-arrange", "window-controls", "window-corners"] : [];
-  expect(await solo.evaluate(() => [...mafoldHost.caps].sort())).toEqual(["chat-channel-windows", "chat-window-return", "chat-windows", "external-links", "notify", ...mac]);
+  expect(await solo.evaluate(() => [...mafoldHost.caps].sort())).toEqual(["chat-channel-windows", "chat-window-return", "chat-windows", "external-links", "notify", "perf-log", ...mac]);
   // The main page isn't one.
   expect(await l.page.evaluate(() => mafoldHost.soloChat)).toBeUndefined();
   expect(await l.page.evaluate(() => mafoldHost.caps.includes("chat-windows"))).toBe(true);

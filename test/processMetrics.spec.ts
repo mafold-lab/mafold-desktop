@@ -22,6 +22,7 @@ describe("processRows", () => {
         { pid: 4, kind: "site", site: "github.com" },
         { pid: 4, kind: "site", site: "gist.github.com" },
       ],
+      1,
     );
     expect(rows).toEqual([
       { pid: 3, kind: "page", cpu: 11, memoryKb: 400 },
@@ -33,8 +34,13 @@ describe("processRows", () => {
   });
 
   it("says which conversation a chat window shows", () => {
-    expect(processRows([m(7, "Tab", 3, 200)], [{ pid: 7, kind: "chat", conv: "c1", channel: "ch9" }])).toEqual([
+    expect(processRows([m(7, "Tab", 3, 200)], [{ pid: 7, kind: "chat", conv: "c1", channel: "ch9" }], 1)).toEqual([
       { pid: 7, kind: "chat", conv: "c1", channel: "ch9", cpu: 3, memoryKb: 200 },
     ]);
+  });
+
+  it("counts CPU in percent of one core, as Activity Monitor does", () => {
+    // Electron's number is of the whole machine: 3.21 on 10 cores is 32.1 of one.
+    expect(processRows([m(9, "GPU", 3.21, 50)], [], 10)).toEqual([{ pid: 9, kind: "gpu", cpu: 32.1, memoryKb: 50 }]);
   });
 });
