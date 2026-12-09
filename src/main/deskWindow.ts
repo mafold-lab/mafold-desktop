@@ -485,7 +485,8 @@ export class DeskWindow {
   private dress(win: BrowserWindow, frame: string | null): void {
     const mac = this.os === "macos";
     const page = win.webContents;
-    const cut = mac && readWindowCorners(app.getPath("userData")) ? windowCut() : null;
+    const userData = app.getPath("userData");
+    const cut = mac && readWindowCorners(userData) ? windowCut(userData, process.getSystemVersion(), this.shell.version) : null;
 
     const reground = () => {
       if (win.isDestroyed()) return;

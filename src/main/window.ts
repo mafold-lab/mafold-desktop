@@ -86,7 +86,8 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
   const min = minSizeFor(opts.os, saved);
   const placed = fit(saved, screen.getAllDisplays().map((d) => d.workArea), min);
   const mac = opts.os === "macos";
-  const cut = mac && readWindowCorners(app.getPath("userData")) ? windowCut() : null;
+  const userData = app.getPath("userData");
+  const cut = mac && readWindowCorners(userData) ? windowCut(userData, process.getSystemVersion(), shell.version) : null;
 
   const win = new BaseWindow({
     ...(placed ? { x: placed.x, y: placed.y, width: placed.width, height: placed.height } : DEFAULT_SIZE),

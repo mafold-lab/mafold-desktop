@@ -5,7 +5,7 @@ import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
 import { readSavedAppearance, saveAppearance } from "../src/main/appearance";
-import { readWindowCorners, saveWindowCorners, windowCut } from "../src/main/windowCorners";
+import { readCornerShadow, readSavedCorners, readWindowCorners, saveWindowCorners, shapeSafe, windowCut } from "../src/main/windowCorners";
 import { resolveConfig, PRODUCTION } from "../src/main/config";
 import { Strings } from "../src/main/i18n";
 import { clip, RateLimit, RecentActs, uniqueName } from "../src/main/limits";
@@ -188,26 +188,61 @@ describe("appearance kept across launches", () => {
 
 describe("the window's corners kept across launches", () => {
   const userData = () => mkdtempSync(join(tmpdir(), "mafold-corners-"));
+  const saved = (on: boolean, shadow: boolean) => {
+    const dir = userData();
+    saveWindowCorners(dir, { on, shadow });
+    return dir;
+  };
+  const trial = (dir: string, version: string, pid: number) =>
+    writeFileSync(join(dir, "window-corners-trial.json"), JSON.stringify({ version, pid }));
   it("reads back what it saved", () => {
     const dir = userData();
     for (const on of [true, false]) {
-      saveWindowCorners(dir, on);
-      expect(readWindowCorners(dir)).toBe(on);
+      for (const shadow of [true, false]) {
+        saveWindowCorners(dir, { on, shadow });
+        expect(readSavedCorners(dir)).toEqual({ on, shadow });
+        expect(readWindowCorners(dir)).toBe(on);
+      }
     }
   });
   it("is the system's window when there is nothing saved, or nothing it can read", () => {
-    expect(readWindowCorners(userData())).toBe(false);
+    expect(readSavedCorners(userData())).toEqual({ on: false, shadow: false });
     for (const text of ["{not json", "null", "", JSON.stringify({ on: "true" }), JSON.stringify({ on: 1 })]) {
       const dir = userData();
       writeFileSync(join(dir, "window-corners.json"), text);
       expect(readWindowCorners(dir)).toBe(false);
     }
   });
+  it("a file from before the shadow flag only cuts", () => {
+    const dir = userData();
+    writeFileSync(join(dir, "window-corners.json"), JSON.stringify({ on: true }));
+    expect(readSavedCorners(dir)).toEqual({ on: true, shadow: false });
+    expect(readCornerShadow(dir, "26.2.0", "0.1.31")).toBe(false);
+  });
   it("saving where it can't write fails nothing", () => {
-    expect(() => saveWindowCorners(join(userData(), "no-such-dir"), true)).not.toThrow();
+    expect(() => saveWindowCorners(join(userData(), "no-such-dir"), { on: true, shadow: true })).not.toThrow();
+  });
+  it("tells macOS the corner with the shadow flag, on macOS 26.2 and on", () => {
+    expect(readCornerShadow(saved(true, true), "26.2.0", "0.1.31")).toBe(true);
+    expect(readCornerShadow(saved(true, false), "26.2.0", "0.1.31")).toBe(false);
+    expect(readCornerShadow(saved(true, true), "26.1.0", "0.1.31")).toBe(false);
+    expect([["15.7.2"], ["26.0.0"], ["26.1"], ["26.2"], ["26.2.0"], ["26.3.1"], ["27.0"], [""]].map(([v]) => shapeSafe(v)))
+      .toEqual([false, false, false, true, true, true, true, false]);
+  });
+  it("only cuts after a launch of this version died shaping its window, and tries again in the next version", () => {
+    const dir = saved(true, true);
+    trial(dir, "0.1.31", process.pid + 1);
+    expect(readCornerShadow(dir, "26.2.0", "0.1.31")).toBe(false);
+    expect(readCornerShadow(dir, "26.2.0", "0.1.32")).toBe(true);
+  });
+  it("is not put off by this launch's own trial", () => {
+    const dir = saved(true, true);
+    trial(dir, "0.1.31", process.pid);
+    expect(readCornerShadow(dir, "26.2.0", "0.1.31")).toBe(true);
   });
   it("a cut that won't load is no cut, so the window is an ordinary one", () => {
-    expect(windowCut()).toBeNull();
+    expect(windowCut(saved(true, false), "26.2.0", "0.1.31")).toBeNull();
+    expect(windowCut(saved(true, true), "26.2.0", "0.1.31")).toBeNull();
   });
 });
 

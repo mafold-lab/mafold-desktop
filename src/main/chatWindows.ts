@@ -132,8 +132,9 @@ export class ChatWindows {
   /** The main window's choice (window.ts), read as each is made: the flag
    *  reaches a new one at once, one that exists stays what it was made. */
   private cutFor(): WindowCut | null {
-    if (this.os !== "macos" || !readWindowCorners(app.getPath("userData"))) return null;
-    if (this.cutter === undefined) this.cutter = windowCut();
+    const userData = app.getPath("userData");
+    if (this.os !== "macos" || !readWindowCorners(userData)) return null;
+    if (this.cutter === undefined) this.cutter = windowCut(userData, process.getSystemVersion(), this.shell.version);
     return this.cutter;
   }
 

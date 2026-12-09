@@ -21,7 +21,7 @@ import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
 import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
-import { readWindowCorners, saveWindowCorners } from "./windowCorners";
+import { readSavedCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
   type AdoptCheck,
@@ -471,10 +471,12 @@ export function registerBridge(
     });
     // `window-corners`: what the next launch makes (windowCorners.ts). The page
     // says it on every load; only a change is written.
-    on(IPC.setWindowCorners, (_e, on) => {
+    on(IPC.setWindowCorners, (_e, on, shadow) => {
       if (typeof on !== "boolean") return;
       const dir = app.getPath("userData");
-      if (on !== readWindowCorners(dir)) saveWindowCorners(dir, on);
+      const next = { on, shadow: shadow === true };
+      const was = readSavedCorners(dir);
+      if (next.on !== was.on || next.shadow !== was.shadow) saveWindowCorners(dir, next);
     });
     ipcMain.on(IPC.windowControl, (e, action) => {
       const w = windowFor(e);

@@ -94,8 +94,10 @@ export const HOST_CAPS = [
   // width once it has. Without it the page draws its lights at every width.
   "window-titlebar",
   // `window-corners` (macOS) — `setWindowCorners`: whether this person's window
-  // follows the chat list's corners (flag `windowCorners`). The shell keeps it
-  // for its next launch: a window is made see-through or not, once.
+  // follows the chat list's corners (flag `windowCorners`), and whether macOS is
+  // told them too, to draw the shadow from (flag `windowCornerShadow`). The
+  // shell keeps it for its next launch: a window is made see-through or not,
+  // once.
   "window-corners",
   // `site-tabs` — a link opens as a tab on the app page: the page draws the
   // tab and a `<webview>` in `SITE_PARTITION` (the shell refuses any other),
@@ -1367,8 +1369,9 @@ export interface MafoldHost {
    *  method. Sent before `setWindowControls`, and again on every change. */
   setWindowLayout?(layout: WindowLayout): void;
   /** `window-corners` only — check the cap; an older shell has no such method.
-   *  Says it on every load; the window changes at the shell's next launch. */
-  setWindowCorners?(on: boolean): void;
+   *  Says it on every load; the window changes at the shell's next launch.
+   *  `shadow`: an older shell ignores it and only cuts. */
+  setWindowCorners?(on: boolean, shadow?: boolean): void;
   /** `site-tabs` only — check the cap; an older shell has no such method.
    *  Everything sites stored here, and what they were allowed. */
   clearSiteData?(): Promise<boolean>;
