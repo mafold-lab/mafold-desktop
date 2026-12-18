@@ -69,6 +69,8 @@ export class DeskWindow {
   private ending = false;
   /** The main page asked to see it before the window it opened was ours. */
   private showOnAdopt = false;
+  /** `reveal` asked before the window was there. */
+  private revealOnAdopt = false;
   private readonly file: string;
   /** What its page listens to now: a new document starts from nothing. */
   private readonly subscribed = new Set<HostEventName>();
@@ -217,6 +219,7 @@ export class DeskWindow {
       }
     });
     if (this.showOnAdopt) this.control("show");
+    else if (this.revealOnAdopt) this.control("reveal");
   }
 
   /** Another Desk (`desk-tabs`): drawn as the kept one is, but never put away —
@@ -304,6 +307,7 @@ export class DeskWindow {
     }
     const w = this.win;
     this.showOnAdopt = action === "show" && !w;
+    this.revealOnAdopt = action === "reveal" && !w;
     if (!this.drawn || !w || w.isDestroyed()) return;
     this.act(w, action, () => this.close());
   }
@@ -314,6 +318,10 @@ export class DeskWindow {
       if (w.isMinimized()) w.restore();
       w.show();
       w.focus();
+    } else if (action === "reveal") {
+      // An agent's tab came to it (`browser-runs`): up if it was out of
+      // sight, the keyboard left where it is. Minimized, it stays so.
+      if (!w.isVisible() && !w.isMinimized()) w.showInactive();
     } else if (action === "hide") this.putAway(w, end);
     else if (action === "close") end();
     else if (action === "minimize") w.minimize();

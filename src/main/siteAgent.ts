@@ -30,9 +30,9 @@ const OWN_ECHO_MS = 250;
 const SHOT_WIDTH = 720;
 const SHOT_QUALITY = 55;
 /** What a `look` says on a mafold.com page signed in as the person. */
-const LENT_TEXT = "This is Mafold, signed in as the person: an agent doesn't read or use it. Ask the person, or go to another site.";
+export const LENT_TEXT = "This is Mafold, signed in as the person: an agent doesn't read or use it. Ask the person, or go to another site.";
 
-const KEY_CODES: Record<SiteAgentKey, string> = {
+export const KEY_CODES: Record<SiteAgentKey, string> = {
   Enter: "Enter",
   Tab: "Tab",
   Escape: "Escape",
@@ -49,11 +49,14 @@ const KEY_CODES: Record<SiteAgentKey, string> = {
   Space: "Space",
 };
 
+/** What a person can press or type in, as a selector. */
+export const PRESSABLE = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+
 /** What can be acted on, read in the site's own document. Refs stay in the
  *  world's `__mfRefs` for `locate`. A password field says it is one, never
  *  what is in it. */
 export const LOOK_SCRIPT = `(() => {
-  const SEL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  const SEL = ${JSON.stringify(PRESSABLE)};
   const vw = innerWidth, vh = innerHeight, refs = new Map(), items = [];
   const clean = (s) => String(s || "").replace(/\\s+/g, " ").trim().slice(0, 80);
   for (const el of document.querySelectorAll(SEL)) {

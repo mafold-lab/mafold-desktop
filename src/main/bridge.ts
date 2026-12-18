@@ -20,7 +20,7 @@ import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readSavedCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
@@ -229,6 +229,9 @@ export function registerBridge(
   ipcMain.on(IPC.perfLogState, (e, v) => {
     if (fromOurPage(shell, e) || fromChatWindow(shell, e) || fromDesk(shell, e)) shell.perfLog?.state(e.sender, v);
   });
+  ipcMain.on(IPC.perfLogSend, (e, v) => {
+    if (fromOurPage(shell, e) || fromChatWindow(shell, e) || fromDesk(shell, e)) shell.perfLog?.send(e.sender, v);
+  });
 
   // A Download the page handed over (cap `download-files`, savedFiles.ts):
   // the page holds a token for each, never a path.
@@ -316,6 +319,27 @@ export function registerBridge(
       },
       { ok: false, error: "failed" },
     );
+  }
+
+  // An agent's browser program (browserRuns/): the page answers the shell's
+  // asks for tabs, and has the person's Stop, Take over and Hand back. The
+  // shell checks each tab it is handed itself (tabs.ts).
+  const runs = shell.browserRuns;
+  if (runs) {
+    on(IPC.browserRunsTab, (_e, ask, tab) => {
+      const a = readRunId(ask);
+      const t = tab === null ? null : readTabId(tab);
+      if (a && (tab === null || t)) runs.answer(a, t);
+    });
+    on(IPC.browserRunsStop, (_e, run) => {
+      const r = readRunId(run);
+      if (r) runs.stop(r);
+    });
+    on(IPC.browserRunsControl, (_e, run, to) => {
+      const r = readRunId(run);
+      const c = readRunControl(to);
+      if (r && c) runs.control(r, c);
+    });
   }
 
   // Which accounts the sites' tabs are lent (siteSignIn.ts). The main page

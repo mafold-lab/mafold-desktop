@@ -7,6 +7,7 @@ import { appendFileSync } from "node:fs";
 import { shell as electronShell, webContents as electronWebContents, type BaseWindow, type WebContents } from "electron";
 
 import type { BrowserProfiles } from "./browserProfiles";
+import type { BrowserRuns } from "./browserRuns";
 import type { ChatWindows } from "./chatWindows";
 import type { DeskDragLayer } from "./deskDrag";
 import type { DeskWindow } from "./deskWindow";
@@ -41,6 +42,8 @@ export class Shell {
   deskDrag: DeskDragLayer | null = null;
   /** The tabs the person let an agent use (siteAgent.ts). */
   siteAgents: SiteAgents | null = null;
+  /** Agents' browser programs and their tabs (browserRuns/). */
+  browserRuns: BrowserRuns | null = null;
   /** Sites on tabs asking to open another program (openApp.ts). */
   openApps: OpenApps | null = null;
   /** The app's processes, sampled from launch (processMetrics.ts). */

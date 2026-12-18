@@ -15,9 +15,10 @@
 //     nothing there — the site's timers ran on at 50 ms, with no freeze or
 //     visibilitychange (#1703's e2e). A paused script holds every page of its
 //     renderer, so a tab that shares its process with any other contents is
-//     only paused and muted. Nothing else in the shell drives a site's
-//     `debugger`; a tab that can't have it (another client refused us) is
-//     still paused and muted, and the answer is still yes.
+//     only paused and muted. Besides, only an agent's run drives a site's
+//     `debugger` (browserRuns/tabs.ts), and a tab it holds isn't frozen; a
+//     tab that can't have it (another client refused us) is still paused and
+//     muted, and the answer is still yes.
 
 import { webContents, type WebContents } from "electron";
 
@@ -149,6 +150,11 @@ export class SiteFreezes {
     c.setAudioMuted(true);
     await this.inFrames(c, PAUSE_SCRIPT, false);
     if (c.isDestroyed()) return false;
+    // An agent's program works in it (browserRuns/): it keeps running.
+    if (this.shell.browserRuns?.holds(c)) {
+      log("site paused and muted, not frozen: an agent's run is using it");
+      return true;
+    }
     if (sharesProcess(c)) {
       log("site paused and muted, not frozen: its renderer holds another page");
       return true;

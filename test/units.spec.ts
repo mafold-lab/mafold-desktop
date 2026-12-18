@@ -9,7 +9,7 @@ import { readCornerShadow, readSavedCorners, readWindowCorners, saveWindowCorner
 import { resolveConfig, PRODUCTION } from "../src/main/config";
 import { Strings } from "../src/main/i18n";
 import { clip, RateLimit, RecentActs, uniqueName } from "../src/main/limits";
-import { badgePng, badgeText, encodePng, renderBadge } from "../src/main/png";
+import { badgePng, badgeSize, badgeText, encodePng, renderBadge } from "../src/main/png";
 import { SiteGrants } from "../src/main/siteGrants";
 import { fit, MAC_MIN_SIZE, MIN_SIZE, minSizeFor } from "../src/main/windowState";
 import { nextZoom, readSavedZoom, saveZoom } from "../src/main/zoom";
@@ -126,6 +126,36 @@ describe("badge png", () => {
     const at = (x: number, y: number) => px.subarray((y * 32 + x) * 4, (y * 32 + x) * 4 + 4);
     expect(at(0, 0)[3]).toBe(0);
     expect([...at(16, 16)].slice(0, 3)).toEqual([255, 255, 255]);
+  });
+  it("is drawn at the taskbar's own size for the screen's scale", () => {
+    expect([1, 1.25, 1.5, 1.75, 2, 3, NaN, 0].map(badgeSize)).toEqual([16, 20, 24, 28, 32, 48, 16, 16]);
+  });
+  // linsky 12-17: the old badge filled the whole slot and "9+" smeared once
+  // Windows shrank the one 32 px picture to 20/24 px.
+  it("stays inside the slot with room around it, every digit whole", () => {
+    for (const size of [16, 20, 24, 28, 32, 40, 48]) {
+      for (const text of ["1", "8", "9+"]) {
+        const px = renderBadge(text, size);
+        const a = (x: number, y: number) => px[(y * size + x) * 4 + 3];
+        const ink = (x: number, y: number) => px[(y * size + x) * 4] === 255 && px[(y * size + x) * 4 + 1] === 255;
+        let top = size, bottom = -1, left = size, right = -1, dots = 0;
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            if (a(x, y) === 0) continue;
+            top = Math.min(top, y); bottom = Math.max(bottom, y);
+            left = Math.min(left, x); right = Math.max(right, x);
+            if (!ink(x, y)) continue;
+            dots++;
+            // Each white dot sits on red, never on the ring or past the edge.
+            for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) expect(a(x + dx, y + dy)).toBe(255);
+          }
+        }
+        expect(dots).toBeGreaterThan(0);
+        expect(left).toBeGreaterThan(0);
+        expect(right).toBeLessThan(size - 1);
+        expect(bottom - top + 1).toBeLessThanOrEqual(Math.ceil(size * 0.75));
+      }
+    }
   });
   it("rejects a mismatched buffer", () => {
     expect(() => encodePng(2, 2, new Uint8Array(3))).toThrow();

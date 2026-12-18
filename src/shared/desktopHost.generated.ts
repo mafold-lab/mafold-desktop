@@ -123,6 +123,19 @@ export const HOST_CAPS = [
   // freezes the page (no timers, no scripts) until `freezeSite(tab, false)`,
   // which plays again what it paused. Only the page's own site tabs.
   "site-freeze",
+  // `browser-runs` — an agent's browser program, run by the shell (flag
+  // `browserRuns`, ops 12-12 「egolite…独树一帜的浏览器连接」, agent tabs in
+  // your tab row): an agent on this computer hands its whole program over
+  // once, through a socket only this account can open, and it runs here, in
+  // a sandboxed page of its own with no network, whose one power is the tabs
+  // it opened. The page shows those tabs, so the door is open only while it
+  // listens to `on("browser-runs")`. A run asks the page for each tab
+  // (`open`): a site tab in the background, in that profile, with the
+  // agent's face, answered by `browserRuns.tab(ask, id)`. How a run stands
+  // comes as `state`; Stop, Take over and Hand back are the person's
+  // (`browserRuns.stop` / `control`). Nothing in the page reads or acts in
+  // those tabs: the shell does, as for `site-agent`, never in a password field.
+  "browser-runs",
   // `browser-profiles` (macOS) — the logins of the person's Chrome and Safari
   // profiles, brought into Mafold's browser (Settings ▸ Connections ▸ Browsers,
   // flag `browserProfiles`). `browsers.list` finds the profiles on this
@@ -270,7 +283,8 @@ export const HOST_CAPS = [
   // computer, PERF_LOG_DAYS days of it, at most PERF_LOG_MAX_BYTES. The main
   // page turns it on and off (`perfLog.set`, from the flag) and reads its size
   // (`perfLog.info`); every window's page says where it is and what runs on it
-  // every PERF_PAGE_MS (`perfLog.state`, PerfPageState). Nothing in it leaves
+  // every PERF_PAGE_MS (`perfLog.state`, PerfPageState) and each media send
+  // once it ends (`perfLog.send`, PerfSend). Nothing in it leaves
   // the computer; `perfLog.show` opens the folder.
   "perf-log",
 ] as const;
@@ -386,9 +400,11 @@ export type DeskDragAction = "show" | "hide";
 
 /** What `deskControl` does to the drawn Desk's window (`desk-drawn`): bring it
  *  up, put it away (kept, out of sight, for the next open), end it, or what
- *  its lights do. */
-export type DeskAction = "show" | "hide" | "close" | "minimize" | "zoom" | "fullscreen";
-export const DESK_ACTIONS: readonly DeskAction[] = ["show", "hide", "close", "minimize", "zoom", "fullscreen"];
+ *  its lights do. `reveal`: up if it was out of sight, without
+ *  taking the keyboard — an agent's run put a tab in it (`browser-runs`); a
+ *  shell older than that refuses it. */
+export type DeskAction = "show" | "hide" | "close" | "minimize" | "zoom" | "fullscreen" | "reveal";
+export const DESK_ACTIONS: readonly DeskAction[] = ["show", "hide", "close", "minimize", "zoom", "fullscreen", "reveal"];
 
 /** The most one `DeskOpen` carries, as JSON: a chat's pictures and clips are
  *  its media tab's strip, a few hundred lines at most. */
@@ -471,7 +487,7 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app";
 
 /** A box in the page, CSS px from the top-left of its viewport (`chat-window-fold`). */
 export interface PageRect {
@@ -544,6 +560,40 @@ export interface SiteAgentEvent {
   grant: string;
   kind: "input" | "ended";
 }
+
+/** How an agent's browser run stands (`browser-runs`): the agent is
+ *  `working`; it asked the person for a step (`needs-you`, `why` says which)
+ *  or the person took over (`yours`), and either way its tabs wait for
+ *  `control(run, "agent")`; or it ended, its tabs left to the person. */
+export const BROWSER_RUN_STATES = ["working", "needs-you", "yours", "done", "failed", "stopped"] as const;
+export type BrowserRunState = (typeof BROWSER_RUN_STATES)[number];
+
+/** The last states a run has. */
+export const BROWSER_RUN_ENDS: readonly BrowserRunState[] = ["done", "failed", "stopped"];
+
+/**
+ * `browser-runs` events:
+ *   - `open` — a run wants a tab: open a site tab in the background (not
+ *     shown, not focused) in `profile`'s session (`sessionOfProfile`), on
+ *     `url`, marked as `agent`'s, and answer `browserRuns.tab(ask, id)` with
+ *     its `<webview>`'s `getWebContentsId()` once it has one (`dom-ready`:
+ *     at `did-attach` it may throw), or `null`. Unanswered within
+ *     `BROWSER_RUN_ASK_MS`, it's a no. While a run has it, keep it drawn and
+ *     out of sight: laid out at the size the page's tabs have, under the tab
+ *     shown or see-through (`opacity: 0`, no pointer). Not `visibility:
+ *     hidden`, `display: none` or off the page: Chromium doesn't draw a site
+ *     there, and the agent can't see what isn't drawn (e2e browserRuns.spec).
+ *   - `state` — how a run stands now, and its tabs (`<webview>` ids). Sent on
+ *     every change, and to a page that starts listening, for each live run.
+ *   - `close` — the program closed one of its tabs: close it.
+ */
+export type BrowserRunsEvent =
+  | { kind: "open"; ask: string; run: string; agent: string; profile: string; url: string }
+  | { kind: "state"; run: string; agent: string; profile: string; state: BrowserRunState; why?: string; tabs: number[] }
+  | { kind: "close"; run: string; tab: number };
+
+/** How long a run waits for the page to answer an `open`. */
+export const BROWSER_RUN_ASK_MS = 10_000;
 
 /** Where sites on the app page keep their logins (`site-tabs`). Never the
  *  page's own session: a site can't see the Mafold sign-in, and nothing a site
@@ -1222,6 +1272,18 @@ export interface PerfAnim {
   ms: number;
 }
 
+/** `perf-log`: one media send as the page timed it (perf.ts `SendTrace`), for
+ *  the log's `snd` line. Sizes and step names only, never what was sent. */
+export interface PerfSend {
+  /** `photo 3.2 MB`, `2 files 14 MB`. */
+  what: string;
+  /** Wall clock of the tap. */
+  at: number;
+  /** What happened and when, ms after the tap. */
+  steps: { name: string; ms: number }[];
+  end?: "sent" | "failed";
+}
+
 /** `perf-log`: what a window's page says about itself. Ids only: which
  *  conversation and channel, never what is in them. */
 export interface PerfPageState {
@@ -1345,6 +1407,9 @@ export interface MafoldHost {
   on(ev: "open-profile-link", cb: (link: ProfileLink) => void): () => void;
   /** `site-agent`: see `SiteAgentEvent`. Grants end when nobody listens. */
   on(ev: "site-agent", cb: (e: SiteAgentEvent) => void): () => void;
+  /** `browser-runs`: see `BrowserRunsEvent`. Listening opens the door to
+   *  agents' programs; when nobody listens, it closes and every run stops. */
+  on(ev: "browser-runs", cb: (e: BrowserRunsEvent) => void): () => void;
   /** `chat-window-fold`: the conversations in windows of their own. */
   on(ev: "chat-windows", cb: (convIds: string[]) => void): () => void;
   /** `chat-window-fold`: a window is coming back; answer `foldChatWindowTo`. */
@@ -1390,6 +1455,18 @@ export interface MafoldHost {
     locate(grant: string, ref: string): Promise<SiteAgentBox | null>;
     act(grant: string, act: SiteAgentAct): Promise<SiteAgentActResult>;
   };
+  /** `browser-runs` only — check the cap; an older shell has no such object. */
+  browserRuns?: {
+    /** The answer to an `open`: the new tab's `<webview>`
+     *  (`getWebContentsId()`), or null. Only a tab made after the ask is
+     *  taken, in the profile asked for: one the person had is refused. */
+    tab(ask: string, tab: number | null): void;
+    /** Stop: the program ends at once. Its tabs stay, the person's. */
+    stop(run: string): void;
+    /** Take over (`you`) or Hand back (`agent`): while the person has a
+     *  run's tabs, everything the program does in them waits. */
+    control(run: string, to: "you" | "agent"): void;
+  };
   /** `site-freeze` only — check the cap; an older shell has no such method.
    *  `tab` is the site's `<webview>` (`getWebContentsId()`). False: not one of
    *  the page's site tabs, or it is gone. */
@@ -1403,6 +1480,9 @@ export interface MafoldHost {
   perfLog?: {
     set(on: boolean): void;
     state(s: PerfPageState): void;
+    /** A finished media send (ops 12-18 「写进本地log」). A shell from before
+     *  it has no such method. */
+    send?(t: PerfSend): void;
     info(): Promise<PerfLogInfo | null>;
     show(): void;
   };
@@ -1617,6 +1697,9 @@ export const IPC = {
   siteAgentLook: "mafold-host:site-agent-look",
   siteAgentLocate: "mafold-host:site-agent-locate",
   siteAgentAct: "mafold-host:site-agent-act",
+  browserRunsTab: "mafold-host:browser-runs-tab",
+  browserRunsStop: "mafold-host:browser-runs-stop",
+  browserRunsControl: "mafold-host:browser-runs-control",
   siteFreeze: "mafold-host:site-freeze",
   browsersList: "mafold-host:browsers-list",
   browsersSites: "mafold-host:browsers-sites",
@@ -1652,6 +1735,7 @@ export const IPC = {
   processHistory: "mafold-host:process-history",
   perfLogSet: "mafold-host:perf-log-set",
   perfLogState: "mafold-host:perf-log-state",
+  perfLogSend: "mafold-host:perf-log-send",
   perfLogInfo: "mafold-host:perf-log-info",
   perfLogShow: "mafold-host:perf-log-show",
   /** main → renderer */

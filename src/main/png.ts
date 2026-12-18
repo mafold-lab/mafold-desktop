@@ -2,7 +2,7 @@
 // only — so on Windows the number is drawn into a small overlay icon
 // (`BrowserWindow.setOverlayIcon`). That needs a PNG at runtime, and pulling an
 // image library into the main process for a red dot with a digit in it would
-// be the wrong trade: this file draws it with a 5×7 digit font and encodes the
+// be the wrong trade: this file draws it with a 3×5 digit font and encodes the
 // PNG with node's own zlib.
 
 import { deflateSync } from "node:zlib";
@@ -54,77 +54,100 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Buff
   ]);
 }
 
-// 5×7 glyphs, one string per row, `#` = ink.
+// 3×5 glyphs, one string per row, `#` = ink: small enough that "9+" sits in a
+// pill about ⅔ of the slot even at 16 px, where each dot is one pixel.
 const GLYPHS: Record<string, string[]> = {
-  "0": [" ### ", "#   #", "#  ##", "# # #", "##  #", "#   #", " ### "],
-  "1": ["  #  ", " ##  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### "],
-  "2": [" ### ", "#   #", "    #", "   # ", "  #  ", " #   ", "#####"],
-  "3": [" ### ", "#   #", "    #", "  ## ", "    #", "#   #", " ### "],
-  "4": ["   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # "],
-  "5": ["#####", "#    ", "#### ", "    #", "    #", "#   #", " ### "],
-  "6": [" ### ", "#    ", "#    ", "#### ", "#   #", "#   #", " ### "],
-  "7": ["#####", "    #", "   # ", "  #  ", "  #  ", "  #  ", "  #  "],
-  "8": [" ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### "],
-  "9": [" ### ", "#   #", "#   #", " ####", "    #", "    #", " ### "],
-  "+": ["     ", "  #  ", "  #  ", "#####", "  #  ", "  #  ", "     "],
+  "0": ["###", "# #", "# #", "# #", "###"],
+  "1": [" # ", "## ", " # ", " # ", "###"],
+  "2": ["###", "  #", "###", "#  ", "###"],
+  "3": ["###", "  #", " ##", "  #", "###"],
+  "4": ["# #", "# #", "###", "  #", "  #"],
+  "5": ["###", "#  ", "###", "  #", "###"],
+  "6": ["###", "#  ", "###", "# #", "###"],
+  "7": ["###", "  #", "  #", "  #", "  #"],
+  "8": ["###", "# #", "###", "# #", "###"],
+  "9": ["###", "# #", "###", "  #", "###"],
+  "+": ["   ", " # ", "###", " # ", "   "],
 };
+const GLYPH_H = 5;
 
 /** What the overlay says: the count up to 9, then "9+". Empty for zero. */
 export const badgeText = (count: number): string =>
   !Number.isFinite(count) || count <= 0 ? "" : count > 9 ? "9+" : String(Math.floor(count));
 
-/** A red disc with white text, `size`×`size`, as straight RGBA. */
-export function renderBadge(text: string, size = 32): Uint8Array {
+/** The overlay's size in pixels on a screen scaled by `scale`: Windows draws
+ *  it as a small icon, 16×16 at 100%. A picture of exactly that size is shown
+ *  pixel for pixel; any other size is resampled and the digits smear. */
+export const badgeSize = (scale: number): number =>
+  Math.max(16, Math.round(16 * (Number.isFinite(scale) && scale > 0 ? scale : 1)));
+
+/** A red pill with white text, about ⅔ of the `size`×`size` slot and centred
+ *  in it, ringed in `ring` (the taskbar's colour) so it stands off the icon.
+ *  Straight RGBA. Digits are whole pixels, never scaled by a fraction. */
+export function renderBadge(text: string, size = 16, ring: [number, number, number] = [0xee, 0xee, 0xee]): Uint8Array {
   const px = new Uint8Array(size * size * 4);
-  const r = size / 2;
-  const SS = 4; // supersampling for the disc edge
+  const glyphs = [...text].map((c) => GLYPHS[c]).filter(Boolean);
+  const g = Math.max(1, Math.floor(size / 16)); // pixels per glyph dot
+  const textW = glyphs.reduce((w, rows, i) => w + rows[0].length * g + (i ? g : 0), 0);
+  const ringW = Math.max(1, Math.round(size / 16));
+  const pad = Math.max(2, Math.round(size / 8));
+  const h = GLYPH_H * g + 2 * pad;
+  const w = Math.min(Math.max(h, textW + 2 * pad), size - 2 * ringW);
+  const x0 = Math.floor((size - w) / 2);
+  const y0 = Math.floor((size - h) / 2);
+  // Coverage of a pill (a rect with fully round ends), supersampled for its edge.
+  const SS = 4;
+  const pill = (x: number, y: number, l: number, t: number, pw: number, ph: number): number => {
+    const r = ph / 2;
+    let cover = 0;
+    for (let sy = 0; sy < SS; sy++) {
+      for (let sx = 0; sx < SS; sx++) {
+        const fx = x + (sx + 0.5) / SS;
+        const fy = y + (sy + 0.5) / SS;
+        const cx = Math.min(Math.max(fx, l + r), l + pw - r);
+        const dx = fx - cx;
+        const dy = fy - (t + r);
+        if (dx * dx + dy * dy <= r * r) cover++;
+      }
+    }
+    return cover / (SS * SS);
+  };
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      let cover = 0;
-      for (let sy = 0; sy < SS; sy++) {
-        for (let sx = 0; sx < SS; sx++) {
-          const dx = x + (sx + 0.5) / SS - r;
-          const dy = y + (sy + 0.5) / SS - r;
-          if (dx * dx + dy * dy <= (r - 0.5) * (r - 0.5)) cover++;
-        }
-      }
+      const outer = pill(x, y, x0 - ringW, y0 - ringW, w + 2 * ringW, h + 2 * ringW);
+      if (outer === 0) continue;
+      const inner = pill(x, y, x0, y0, w, h);
       const i = (y * size + x) * 4;
-      px[i] = 0xe5;
-      px[i + 1] = 0x48;
-      px[i + 2] = 0x4d;
-      px[i + 3] = Math.round((cover / (SS * SS)) * 255);
+      px[i] = Math.round(0xe5 * inner + ring[0] * (1 - inner));
+      px[i + 1] = Math.round(0x48 * inner + ring[1] * (1 - inner));
+      px[i + 2] = Math.round(0x4d * inner + ring[2] * (1 - inner));
+      px[i + 3] = Math.round(outer * 255);
     }
   }
-  const glyphs = [...text].map((c) => GLYPHS[c]).filter(Boolean);
-  if (glyphs.length === 0) return px;
-  // One glyph is drawn big; two share the width.
-  const scale = glyphs.length === 1 ? Math.floor(size / 10) * 2 : Math.max(1, Math.floor(size / 14));
-  const gap = scale;
-  const w = glyphs.length * 5 * scale + (glyphs.length - 1) * gap;
-  const h = 7 * scale;
-  const ox = Math.floor((size - w) / 2);
-  const oy = Math.floor((size - h) / 2);
-  glyphs.forEach((rows, gi) => {
+  const tx = x0 + Math.floor((w - textW) / 2);
+  const ty = y0 + Math.floor((h - GLYPH_H * g) / 2);
+  let gx = tx;
+  for (const rows of glyphs) {
     rows.forEach((row, ry) => {
       [...row].forEach((ch, rx) => {
         if (ch !== "#") return;
-        for (let yy = 0; yy < scale; yy++) {
-          for (let xx = 0; xx < scale; xx++) {
-            const x = ox + gi * (5 * scale + gap) + rx * scale + xx;
-            const y = oy + ry * scale + yy;
+        for (let yy = 0; yy < g; yy++) {
+          for (let xx = 0; xx < g; xx++) {
+            const x = gx + rx * g + xx;
+            const y = ty + ry * g + yy;
             if (x < 0 || y < 0 || x >= size || y >= size) continue;
             const i = (y * size + x) * 4;
-            px[i] = px[i + 1] = px[i + 2] = 0xff;
-            px[i + 3] = 0xff;
+            px[i] = px[i + 1] = px[i + 2] = px[i + 3] = 0xff;
           }
         }
       });
     });
-  });
+    gx += rows[0].length * g + g;
+  }
   return px;
 }
 
-export const badgePng = (count: number, size = 32): Buffer | null => {
+export const badgePng = (count: number, size = 16, ring?: [number, number, number]): Buffer | null => {
   const text = badgeText(count);
-  return text ? encodePng(size, size, renderBadge(text, size)) : null;
+  return text ? encodePng(size, size, renderBadge(text, size, ring)) : null;
 };

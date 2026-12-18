@@ -39,6 +39,7 @@ import { Shell } from "./shell";
 import { guardSites } from "./sites";
 import { SavedFiles } from "./savedFiles";
 import { SiteAgents, siteAgentConfirm } from "./siteAgent";
+import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
 import { createTray, refreshTray, trayLabels } from "./tray";
 import { initUpdater } from "./updater";
 import { createMainWindow, saveWindowState } from "./window";
@@ -144,6 +145,17 @@ if (!app.requestSingleInstanceLock()) {
     s.onUnsubscribe((name) => {
       if (name === "site-agent") s.siteAgents?.endAll();
     });
+    // An agent's browser program, run here (cap `browser-runs`): its door is
+    // open while the page listens — the page shows the agents' tabs — and
+    // every run stops when it stops, or the app quits.
+    s.browserRuns = new BrowserRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), windows: os === "windows", confirm: browserRunsConfirm(s) });
+    s.onSubscribe((name) => {
+      if (name === "browser-runs") s.browserRuns?.listen();
+    });
+    s.onUnsubscribe((name) => {
+      if (name === "browser-runs") s.browserRuns?.unlisten();
+    });
+    app.on("before-quit", () => s.browserRuns?.unlisten());
     // A site on a tab asking to open another program (cap `open-app`).
     s.openApps = new OpenApps(s);
     // Settings ▸ Performance (cap `process-metrics`): sampled from launch.

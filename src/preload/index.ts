@@ -12,6 +12,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 import {
+  BROWSER_RUN_STATES,
   HOST_CAPS,
   IPC,
   isDeskFrame,
@@ -37,6 +38,7 @@ import {
   type OpenFileResult,
   type PerfLogInfo,
   type PerfPageState,
+  type PerfSend,
   type ProcessRow,
   type ProcessSample,
   type DeskOpen,
@@ -64,6 +66,8 @@ import {
   type SiteAgentActResult,
   type SiteAgentBox,
   type SiteAgentEvent,
+  type BrowserRunsEvent,
+  type BrowserRunState,
   type SiteAgentLook,
   type SiteSignIn,
   type UnreadSummary,
@@ -160,6 +164,15 @@ if (webOrigin && window.location.origin === webOrigin) {
           },
         }
       : null),
+    ...(caps.includes("browser-runs")
+      ? {
+          browserRuns: {
+            tab: (ask: string, tab: number | null) => ipcRenderer.send(IPC.browserRunsTab, ask, tab),
+            stop: (run: string) => ipcRenderer.send(IPC.browserRunsStop, run),
+            control: (run: string, to: "you" | "agent") => ipcRenderer.send(IPC.browserRunsControl, run, to),
+          },
+        }
+      : null),
     ...(caps.includes("site-freeze")
       ? { freezeSite: (tab: number, frozen: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.siteFreeze, tab, frozen) }
       : null),
@@ -174,6 +187,7 @@ if (webOrigin && window.location.origin === webOrigin) {
           perfLog: {
             set: (on: boolean) => ipcRenderer.send(IPC.perfLogSet, on === true),
             state: (st: PerfPageState) => ipcRenderer.send(IPC.perfLogState, st),
+            send: (t: PerfSend) => ipcRenderer.send(IPC.perfLogSend, t),
             info: (): Promise<PerfLogInfo | null> => ipcRenderer.invoke(IPC.perfLogInfo),
             show: () => ipcRenderer.send(IPC.perfLogShow),
           },
@@ -272,6 +286,26 @@ if (webOrigin && window.location.origin === webOrigin) {
           try {
             const e = JSON.parse(p) as { grant?: unknown; kind?: unknown };
             if (typeof e.grant === "string" && (e.kind === "input" || e.kind === "ended")) (cb as unknown as (e: SiteAgentEvent) => void)({ grant: e.grant, kind: e.kind });
+          } catch {
+            /* a malformed frame is dropped */
+          }
+        });
+      }
+      // `browser-runs`: an agent's run asks for a tab, says how it stands, or
+      // closes a tab, as JSON; passed on in the shape the contract says.
+      if (name === "browser-runs") {
+        return subscribe(name, (p) => {
+          if (typeof p !== "string") return;
+          try {
+            const e = JSON.parse(p) as Record<string, unknown>;
+            const str = (v: unknown) => typeof v === "string";
+            const deliver = cb as unknown as (e: BrowserRunsEvent) => void;
+            if (e.kind === "open" && str(e.ask) && str(e.run) && str(e.agent) && str(e.profile) && str(e.url)) {
+              deliver({ kind: "open", ask: e.ask as string, run: e.run as string, agent: e.agent as string, profile: e.profile as string, url: e.url as string });
+            } else if (e.kind === "state" && str(e.run) && str(e.agent) && str(e.profile) && (BROWSER_RUN_STATES as readonly unknown[]).includes(e.state) && Array.isArray(e.tabs)) {
+              const tabs = e.tabs.filter((t): t is number => typeof t === "number");
+              deliver({ kind: "state", run: e.run as string, agent: e.agent as string, profile: e.profile as string, state: e.state as BrowserRunState, ...(str(e.why) ? { why: e.why as string } : {}), tabs });
+            } else if (e.kind === "close" && str(e.run) && typeof e.tab === "number") deliver({ kind: "close", run: e.run as string, tab: e.tab });
           } catch {
             /* a malformed frame is dropped */
           }

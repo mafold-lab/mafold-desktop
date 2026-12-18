@@ -3,7 +3,7 @@
 // from its own CPU time, a Chrome trace summed per process, the GPU time
 // macOS's ioreg says each process used, and what a page may say about itself.
 
-import { PERF_LOG_DAYS, PERF_LOG_MAX_BYTES, type PerfAnim, type PerfPageState } from "../shared/desktopHost.generated";
+import { PERF_LOG_DAYS, PERF_LOG_MAX_BYTES, type PerfAnim, type PerfPageState, type PerfSend } from "../shared/desktopHost.generated";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -334,4 +334,19 @@ export function readPerfPageState(v: unknown): PerfPageState | null {
     heapMb: typeof o.heapMb === "number" && Number.isFinite(o.heapMb) ? Math.round(o.heapMb) : null,
     loaf: { n: num(l.n), ms: num(l.ms), worst: num(l.worst), ...(what ? { what } : null) },
   };
+}
+
+/** A page's finished media send (`perfLog.send`), checked like the state:
+ *  what it says it is, cut to size, or null. */
+export function readPerfSend(v: unknown): PerfSend | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const what = str(o.what, 80);
+  if (!what || typeof o.at !== "number" || !Number.isFinite(o.at) || !Array.isArray(o.steps)) return null;
+  const steps = o.steps.slice(0, 200).flatMap((x) => {
+    const r = x as Record<string, unknown>;
+    const name = str(r?.name, 160);
+    return name ? [{ name, ms: num(r.ms) }] : [];
+  });
+  return { what, at: Math.round(o.at), steps, ...(o.end === "sent" || o.end === "failed" ? { end: o.end } : null) };
 }

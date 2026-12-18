@@ -2,10 +2,10 @@
 // — the same job mafold-mac's status item did. The dock / taskbar badge is
 // drawn here too, from the same summary.
 
-import { app, Menu, nativeImage, Tray, type MenuItemConstructorOptions } from "electron";
+import { app, Menu, nativeImage, nativeTheme, screen, Tray, type MenuItemConstructorOptions } from "electron";
 
 import { resourcePath } from "./paths";
-import { badgePng } from "./png";
+import { badgePng, badgeSize } from "./png";
 import { fmtGrouped } from "../shared/units.generated";
 import type { Shell } from "./shell";
 import { restartToUpdate } from "./updater";
@@ -14,7 +14,7 @@ let tray: Tray | null = null;
 let lastLabels: string[] = [];
 // What was last handed to the system, so a refresh only touches what changed:
 // every setter here makes AppKit / the taskbar redraw, unchanged or not.
-const drawn = { menu: "", title: "", tooltip: "", badge: -1 };
+const drawn = { menu: "", title: "", tooltip: "", badge: "" };
 
 export function createTray(shell: Shell, os: "macos" | "windows" | "linux"): Tray {
   const icon =
@@ -30,6 +30,11 @@ export function createTray(shell: Shell, os: "macos" | "windows" | "linux"): Tra
   // On Windows a left click is "open the app"; the menu is the right click.
   if (os !== "macos") tray.on("click", () => shell.showWindow());
   refreshTray(shell, os);
+  if (os === "windows") {
+    const redraw = () => refreshTray(shell, os);
+    screen.on("display-metrics-changed", redraw);
+    nativeTheme.on("updated", redraw);
+  }
   return tray;
 }
 
@@ -68,16 +73,22 @@ export function refreshTray(shell: Shell, os: "macos" | "windows" | "linux"): vo
     if (os === "macos" && title !== drawn.title) tray.setTitle((drawn.title = title));
   }
 
-  // The badge on the app icon.
-  if (total === drawn.badge) return;
-  drawn.badge = total;
+  // The badge on the app icon. On Windows it is drawn for the screen's scale
+  // and ringed in the taskbar's colour, so either changing redraws it.
+  const size = os === "windows" ? badgeSize(screen.getPrimaryDisplay().scaleFactor) : 0;
+  const dark = os === "windows" && nativeTheme.shouldUseDarkColorsForSystemIntegratedUI;
+  const badge = `${total}:${size}:${dark}`;
+  if (badge === drawn.badge) return;
   if (os === "windows") {
     const w = shell.window;
+    // No window yet: nothing to draw on, so leave it for the next refresh.
     if (w && !w.isDestroyed()) {
-      const png = badgePng(total);
+      drawn.badge = badge;
+      const png = badgePng(total, size, dark ? [0x20, 0x20, 0x20] : [0xf3, 0xf3, 0xf3]);
       w.setOverlayIcon(png ? nativeImage.createFromBuffer(png) : null, png ? t("desktop.tray.unread", { count: fmtGrouped(total) }) : "");
     }
   } else {
+    drawn.badge = badge;
     app.setBadgeCount(Math.max(0, Math.min(total, 9999)));
   }
 }

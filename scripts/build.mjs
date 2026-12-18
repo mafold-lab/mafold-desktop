@@ -21,6 +21,8 @@ await build({ ...common, entryPoints: ["src/main/index.ts"], outfile: "dist/main
 await build({ ...common, entryPoints: ["src/preload/index.ts"], outfile: "dist/preload/index.js" });
 // The sites' own preload: Sign in with Mafold on a tab's mafold.com pages (siteSignIn.ts).
 await build({ ...common, entryPoints: ["src/preload/site.ts"], outfile: "dist/preload/site.js" });
+// The page an agent's program runs in (src/main/browserRuns/runner.ts).
+await build({ ...common, entryPoints: ["src/preload/runner.ts"], outfile: "dist/preload/runner.js" });
 
 // The window's corner cut, macOS's alone (windowCorners.ts).
 if (process.platform === "darwin") {

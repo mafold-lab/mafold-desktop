@@ -133,6 +133,13 @@ export class BrowserProfiles {
     return hasProfileSession(partition) && this.profiles.made().some((id) => profilePartition(id) === partition);
   }
 
+  /** A profile made here, its session guarded: what an agent's run may use
+   *  (browserRuns/). */
+  madeProfile(id: string): { name: string } | null {
+    const p = this.profiles.get(id);
+    return p && p.id !== DEFAULT_PROFILE && hasProfileSession(profilePartition(id)) ? { name: p.name } : null;
+  }
+
   private session(profile: string): Electron.Session {
     return electronSession.fromPartition(sessionOfProfile(profile));
   }

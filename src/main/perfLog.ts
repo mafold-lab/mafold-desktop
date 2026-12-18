@@ -18,6 +18,9 @@
 //   g   macOS, every GPU_EVERY_MS: the share of the GPU each of the app's
 //       processes, WindowServer and everything else used (Activity Monitor's
 //       GPU column comes from the same counters).
+//   snd a media send once it ends (ops 12-18 「写进本地log 别让我copy paste」):
+//       what was sent and its size, the tap's wall clock, and each step with
+//       its ms after the tap (perf.ts `traceSend`).
 //   e   what happened: on and off, windows shown, hidden, focused; sleep,
 //       wake, battery; a page loaded; a page or a process gone.
 //
@@ -36,7 +39,7 @@ import { app, BaseWindow, BrowserWindow, contentTracing, powerMonitor, screen, s
 
 import { PERF_LOG_MAX_BYTES, type PerfLogInfo } from "../shared/desktopHost.generated";
 import { log } from "./log";
-import { cpuBetween, dayOf, dayOfFile, dayStart, gpuBetween, parseAgx, prunePlan, readPerfPageState, summarizeTrace, TRACE_CATEGORIES, type KeptFile } from "./perfLogPlan";
+import { cpuBetween, dayOf, dayOfFile, dayStart, gpuBetween, parseAgx, prunePlan, readPerfPageState, readPerfSend, summarizeTrace, TRACE_CATEGORIES, type KeptFile } from "./perfLogPlan";
 import { drawnKind, siteOf } from "./processMetrics";
 import type { Shell } from "./shell";
 
@@ -105,6 +108,13 @@ export class PerfLog {
     if (!this.on) return;
     const st = readPerfPageState(v);
     if (st) this.write({ t: Date.now(), k: "pg", w: this.windowOf(sender), ...st });
+  }
+
+  /** A window's page finished a media send. */
+  send(sender: WebContents, v: unknown): void {
+    if (!this.on) return;
+    const t = readPerfSend(v);
+    if (t) this.write({ t: Date.now(), k: "snd", w: this.windowOf(sender), ...t });
   }
 
   async info(): Promise<PerfLogInfo> {

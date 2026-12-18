@@ -84,6 +84,37 @@ test("the main page opens the Desk's window itself and draws in it; a second ope
   expect(l.app.windows().length).toBeLessThanOrEqual(2);
 });
 
+test("an agent's tab brings it up without the keyboard (`reveal`), and only if it was out of sight", async () => {
+  // Asked before the window is there: it comes up once it is.
+  await l.page.evaluate(() => {
+    mafoldHost.deskControl?.("reveal");
+    window.__desk = window.open("about:blank", "mafold-desk");
+  });
+  await expect.poll(deskOpen).toBe(true);
+  await expect.poll(deskShown).toBe(true);
+  const focused = () =>
+    l.app.evaluate(({ BrowserWindow }) => {
+      const page = (globalThis as unknown as { __mafoldTest: Hooks }).__mafoldTest.deskDrawn();
+      return BrowserWindow.fromWebContents(page!)!.isFocused();
+    });
+  expect(await focused()).toBe(false);
+  // Put away, then revealed: up again, still without the keyboard.
+  await l.page.evaluate(() => mafoldHost.deskControl?.("hide"));
+  await expect.poll(deskShown).toBe(false);
+  await l.page.evaluate(() => mafoldHost.deskControl?.("reveal"));
+  await expect.poll(deskShown).toBe(true);
+  expect(await focused()).toBe(false);
+  // Minimized by the person, it stays so (minimizing needs a window
+  // manager, which the Linux runner has none of).
+  if (process.platform === "darwin") {
+    await l.page.evaluate(() => mafoldHost.deskControl?.("minimize"));
+    await expect.poll(async () => (await drawnBounds())?.minimized).toBe(true);
+    await l.page.evaluate(() => mafoldHost.deskControl?.("reveal"));
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await drawnBounds())?.minimized).toBe(true);
+  }
+});
+
 test("made ahead it stays out of sight; closed it is put away, kept, and comes back at once", async () => {
   // Made as the web app does a moment after it starts: nothing on screen.
   await l.page.evaluate(() => {

@@ -67,7 +67,7 @@ export const readPageRect = (v: unknown): PageRect | null => {
 };
 
 export const readEventName = (v: unknown): HostEventName | null =>
-  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" ? v : null;
+  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "browser-runs" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" ? v : null;
 
 /** `openDesk`: the page's `DeskOpen`, as JSON — passed on as it came, once it
  *  is the shape and size of one. What the file tab holds is the Desk's page's
@@ -141,6 +141,12 @@ export const readGrantId = (v: unknown): string | null => (typeof v === "string"
 
 /** The agent the dialog names: a Mafold username (`owner:bot` for a bot). */
 export const readAgentName = (v: unknown): string | null => (typeof v === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/.test(v) ? v : null);
+
+/** A run, or an ask for a tab (`browser-runs`): ids the shell made. */
+export const readRunId = (v: unknown): string | null => (typeof v === "string" && ID_RE.test(v) ? v : null);
+
+/** Who has a run's tabs (`browser-runs`). */
+export const readRunControl = (v: unknown): "you" | "agent" | null => (v === "you" || v === "agent" ? v : null);
 
 /** A ref from a look (`e12`), or the words on a thing: one line, clipped. */
 export const readAgentRef = (v: unknown): string | null => {

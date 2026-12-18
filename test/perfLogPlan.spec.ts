@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cpuBetween, dayOf, dayOfFile, dayStart, gpuBetween, parseAgx, prunePlan, readPerfPageState, summarizeTrace } from "../src/main/perfLogPlan";
+import { cpuBetween, dayOf, dayOfFile, dayStart, gpuBetween, parseAgx, prunePlan, readPerfPageState, summarizeTrace, readPerfSend } from "../src/main/perfLogPlan";
 
 describe("days", () => {
   it("names a file by the local day and reads it back", () => {
@@ -161,5 +161,19 @@ describe("readPerfPageState", () => {
     expect(readPerfPageState({ conv: "x" })).toBeNull();
     expect(readPerfPageState("main")).toBeNull();
     expect(readPerfPageState({ key: "x".repeat(500), anims: Array.from({ length: 100 }, () => ({ name: "a" })) })?.anims).toHaveLength(40);
+  });
+});
+
+describe("readPerfSend", () => {
+  it("keeps what a send says it is, cut to size, and drops the rest", () => {
+    expect(readPerfSend({ what: "photo 3.2 MB", at: 1797619083000.4, steps: [{ name: "upload starts", ms: 12.34 }, { nope: 1 }], end: "sent", extra: "x" })).toEqual({
+      what: "photo 3.2 MB",
+      at: 1797619083000,
+      steps: [{ name: "upload starts", ms: 12.3 }],
+      end: "sent",
+    });
+    expect(readPerfSend({ what: "x", at: 1, steps: [], end: "maybe" })).toEqual({ what: "x", at: 1, steps: [] });
+    expect(readPerfSend({ at: 1, steps: [] })).toBeNull();
+    expect(readPerfSend(null)).toBeNull();
   });
 });
