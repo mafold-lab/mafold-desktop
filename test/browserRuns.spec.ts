@@ -1,0 +1,291 @@
+// An agent's browser run without Electron (src/main/browserRuns/): the door's
+// frames and its socket — a real one, in a temp folder — the program's calls,
+// and the words a program runs in, run here in a context of their own against
+// a stand-in for its preload. That a program really works in a site tab, in a
+// real shell, is e2e/browserRuns.spec.ts.
+
+import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { connect, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/main/log", () => ({ log: () => {} }));
+
+import { Door, type DoorClient, type DoorKey } from "../src/main/browserRuns/door";
+import {
+  CDP_ALLOWED,
+  CDP_TYPING,
+  LineReader,
+  MAX_PROGRAM,
+  MAX_RUN_MS,
+  MAX_VALUE,
+  readDoorRequest,
+  readOutcome,
+  readRunCall,
+  RUN_MS,
+  syntaxError,
+  wrapProgram,
+} from "../src/main/browserRuns/plan";
+
+const TOKEN = "a".repeat(64);
+
+describe("the door's frames", () => {
+  it("reads a hello, a run and a stop, and nothing else", () => {
+    expect(readDoorRequest(JSON.stringify({ op: "hello", v: 1, token: TOKEN, agent: "opsdu:claude-code" }))).toEqual({ op: "hello", v: 1, token: TOKEN, agent: "opsdu:claude-code" });
+    expect(readDoorRequest(JSON.stringify({ op: "hello", v: 1, token: "short", agent: "opsdu:claude-code" }))).toBeNull();
+    expect(readDoorRequest(JSON.stringify({ op: "hello", v: 1, token: TOKEN, agent: "no spaces" }))).toBeNull();
+
+    const run = readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "return 1" }));
+    expect(run).toEqual({ op: "run", id: "1", program: "return 1", profile: "default", timeout_ms: RUN_MS });
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "return 1", profile: "p-0a1b2c3d", timeout_ms: 5_000 }))).toMatchObject({ profile: "p-0a1b2c3d", timeout_ms: 5_000 });
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", timeout_ms: 1e12 }))).toMatchObject({ timeout_ms: MAX_RUN_MS });
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", profile: "chrome:Default" }))).toBeNull();
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "   " }))).toBeNull();
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x".repeat(MAX_PROGRAM + 1) }))).toBeNull();
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "has space", program: "x" }))).toBeNull();
+
+    expect(readDoorRequest(JSON.stringify({ op: "stop", run: "6f1d2c3b-1111-4222-8333-944445555666" }))).toEqual({ op: "stop", run: "6f1d2c3b-1111-4222-8333-944445555666" });
+    expect(readDoorRequest(JSON.stringify({ op: "stop", run: "nope" }))).toBeNull();
+    expect(readDoorRequest("not json")).toBeNull();
+    expect(readDoorRequest("[1,2]")).toBeNull();
+    expect(readDoorRequest(JSON.stringify({ op: "eval", code: "1" }))).toBeNull();
+  });
+
+  it("splits lines across chunks, and refuses one too long", () => {
+    const r = new LineReader(16);
+    expect(r.push(Buffer.from('{"a":'))).toEqual([]);
+    expect(r.push(Buffer.from('1}\r\n{"b":2}\n\n{"c"'))).toEqual(['{"a":1}', '{"b":2}']);
+    expect(r.push(Buffer.from(":3}\n"))).toEqual(['{"c":3}']);
+    expect(new LineReader(4).push(Buffer.from("12345\n"))).toBeNull();
+    const slow = new LineReader(4);
+    expect(slow.push(Buffer.from("123"))).toEqual([]);
+    expect(slow.push(Buffer.from("45"))).toBeNull();
+  });
+});
+
+describe("the program's calls", () => {
+  const call = (o: unknown) => readRunCall(JSON.stringify(o));
+
+  it("reads each call, clipped to what the shell takes", () => {
+    expect(call({ op: "open", url: "https://example.com/a?b=1" })).toEqual({ op: "open", url: "https://example.com/a?b=1" });
+    expect(call({ op: "open", url: "file:///etc/passwd" })).toBeNull();
+    expect(call({ op: "open", url: "javascript:alert(1)" })).toBeNull();
+    expect(call({ op: "tabs" })).toEqual({ op: "tabs" });
+    expect(call({ op: "ask", why: "  Approve the\n passkey " })).toEqual({ op: "ask", why: "Approve the passkey" });
+    expect(call({ op: "look", tab: 7 })).toEqual({ op: "look", tab: 7 });
+    expect(call({ op: "look", tab: 0 })).toBeNull();
+    expect(call({ op: "look" })).toBeNull();
+    expect(call({ op: "click", tab: 7, target: "Sign in" })).toEqual({ op: "click", tab: 7, target: "Sign in" });
+    expect(call({ op: "click", tab: 7, target: "" })).toBeNull();
+    expect(call({ op: "fill", tab: 7, target: "Email", text: "" })).toEqual({ op: "fill", tab: 7, target: "Email", text: "" });
+    expect(call({ op: "type", tab: 7, text: "" })).toBeNull();
+    expect(call({ op: "key", tab: 7, key: "Enter" })).toEqual({ op: "key", tab: 7, key: "Enter" });
+    expect(call({ op: "key", tab: 7, key: "F12" })).toBeNull();
+    expect(call({ op: "scroll", tab: 7, by: 1e9 })).toEqual({ op: "scroll", tab: 7, by: 10_000 });
+    expect(call({ op: "wait", tab: 7, ms: 1e9 })).toEqual({ op: "wait", tab: 7, ms: 60_000 });
+    expect(call({ op: "wait", tab: 7, ms: 500, text: "Done" })).toEqual({ op: "wait", tab: 7, ms: 500, text: "Done" });
+    expect(call({ op: "shot", tab: 7, name: "../../etc" })).toEqual({ op: "shot", tab: 7, name: "" });
+    expect(call({ op: "shot", tab: 7, name: "after-login" })).toEqual({ op: "shot", tab: 7, name: "after-login" });
+    expect(call({ op: "cdp", tab: 7, method: "Accessibility.getFullAXTree" })).toEqual({ op: "cdp", tab: 7, method: "Accessibility.getFullAXTree", params: {} });
+    expect(call({ op: "cdp", tab: 7, method: "Network.getAllCookies; x" })).toBeNull();
+    expect(call({ op: "eval", tab: 7 })).toBeNull();
+    expect(readRunCall("{")).toBeNull();
+    expect(readRunCall(42)).toBeNull();
+  });
+
+  it("lets through no protocol command that reads cookies or storage, or wakes the runtime", () => {
+    for (const m of ["Network.getAllCookies", "Network.getCookies", "Storage.getCookies", "Network.clearBrowserCookies", "Storage.clearDataForOrigin", "Runtime.enable", "Runtime.evaluate", "Browser.close", "Target.createTarget", "Page.navigate", "DOM.getOuterHTML"]) {
+      expect(CDP_ALLOWED.has(m), m).toBe(false);
+    }
+    for (const m of CDP_TYPING) expect(CDP_ALLOWED.has(m)).toBe(true);
+    expect(CDP_ALLOWED.has("Accessibility.getFullAXTree")).toBe(true);
+  });
+});
+
+describe("the words a program runs in", () => {
+  /** Run `program` as its page would, against a stand-in for its preload. */
+  async function run(program: string, answer: (call: Record<string, unknown>) => unknown = () => ({ value: null })) {
+    const calls: Record<string, unknown>[] = [];
+    const logs: string[] = [];
+    const bridge = {
+      call: async (json: string) => {
+        const c = JSON.parse(json) as Record<string, unknown>;
+        calls.push(c);
+        return JSON.stringify(answer(c));
+      },
+      log: (text: string) => logs.push(text),
+    };
+    const json = await (runInNewContext(wrapProgram(program), { window: { mafoldRun: bridge }, setTimeout }) as Promise<string>);
+    return { outcome: readOutcome(json), calls, logs };
+  }
+
+  it("turns what the program does into calls, and hands back what it returned", async () => {
+    let next = 40;
+    const { outcome, calls, logs } = await run(
+      `const tab = await browser.open("https://example.com");
+       console.log("opened", tab.id, { n: 1 });
+       await tab.click("Sign in");
+       await tab.fill("Email", "a@b.c");
+       await tab.key("Enter");
+       await tab.wait("Welcome", { timeout: 2000 });
+       await tab.wait(300);
+       const seen = await tab.look();
+       await sleep(1);
+       return { id: tab.id, title: seen.title, same: (await browser.tabs())[0] === tab };`,
+      (c) => {
+        if (c.op === "open") return { value: (next += 1) };
+        if (c.op === "look") return { value: { title: "Example" } };
+        if (c.op === "tabs") return { value: [41] };
+        return { value: null };
+      },
+    );
+    expect(outcome).toEqual({ ok: true, value: { id: 41, title: "Example", same: true } });
+    expect(logs).toEqual(['opened 41 {"n":1}']);
+    expect(calls).toEqual([
+      { op: "open", url: "https://example.com" },
+      { op: "click", tab: 41, target: "Sign in" },
+      { op: "fill", tab: 41, target: "Email", text: "a@b.c" },
+      { op: "key", tab: 41, key: "Enter" },
+      { op: "wait", tab: 41, text: "Welcome", ms: 2000 },
+      { op: "wait", tab: 41, ms: 300 },
+      { op: "look", tab: 41 },
+      { op: "tabs" },
+    ]);
+    for (const c of calls) expect(readRunCall(JSON.stringify(c)), JSON.stringify(c)).not.toBeNull();
+  });
+
+  it("throws what the shell refused with its code, and hands back what the program threw", async () => {
+    const refused = await run(
+      `const tab = await browser.open("https://example.com");
+       try { await tab.type("hunter2"); } catch (e) { return e.code + ": " + e.message; }`,
+      (c) => (c.op === "open" ? { value: 3 } : { error: "password", message: "the keyboard is in a password field" }),
+    );
+    expect(refused.outcome).toEqual({ ok: true, value: "password: the keyboard is in a password field" });
+
+    const threw = await run(`const tab = await browser.open("https://example.com"); await tab.click("Nope");`, (c) =>
+      c.op === "open" ? { value: 3 } : { error: "missing", message: 'nothing in the page is called "Nope"' },
+    );
+    expect(threw.outcome).toMatchObject({ ok: false, code: "missing" });
+    expect((threw.outcome as { message: string }).message).toContain('nothing in the page is called "Nope"');
+
+    const plain = await run(`throw new TypeError("bad")`);
+    expect(plain.outcome).toMatchObject({ ok: false });
+    expect((plain.outcome as { message: string }).message).toContain("TypeError: bad");
+  });
+
+  it("hands back null for nothing, a string for what JSON can't hold, and clips a big value", async () => {
+    expect((await run("")).outcome).toEqual({ ok: true, value: null });
+    expect((await run("const a = {}; a.a = a; return a;")).outcome).toEqual({ ok: true, value: "[object Object]" });
+    const big = (await run(`return "x".repeat(${MAX_VALUE + 10})`)).outcome as { ok: true; value: string };
+    expect(big.value.length).toBe(MAX_VALUE);
+  });
+
+  it("finds a syntax error before anything runs, at the program's own line", () => {
+    expect(syntaxError("const a = 1;\nreturn a;")).toBeNull();
+    expect(syntaxError("await browser.open('https://example.com')")).toBeNull();
+    expect(syntaxError("const a = 1;\nconst = 2;")).toMatch(/line 2\)$/);
+  });
+
+  it("reads a page's answer that isn't one as a failure", () => {
+    expect(readOutcome(undefined)).toMatchObject({ ok: false });
+    expect(readOutcome("{")).toMatchObject({ ok: false });
+    expect(readOutcome('{"ok":true}')).toMatchObject({ ok: false });
+  });
+});
+
+describe("the door", () => {
+  // Windows has no Unix sockets here: a named pipe, and no file modes.
+  const windows = process.platform === "win32";
+  let door: Door | null = null;
+  const sockets: Socket[] = [];
+  afterEach(() => {
+    for (const s of sockets.splice(0)) s.destroy();
+    door?.close();
+    door = null;
+  });
+
+  async function openDoor() {
+    const root = mkdtempSync(join(tmpdir(), "mafold-door-test-"));
+    const heard: Array<[DoorClient, unknown]> = [];
+    const gone: DoorClient[] = [];
+    door = new Door({ home: join(root, "home"), data: join(root, "data"), windows, app: "0.0.0-test", request: (c, r) => heard.push([c, r]), gone: (c) => gone.push(c) });
+    await door.open();
+    const key = JSON.parse(readFileSync(door.keyFile, "utf8")) as DoorKey;
+    return { key, heard, gone, keyFile: door.keyFile };
+  }
+
+  /** A client: what it hears, line by line, and whether it was let go. */
+  function knock(path: string) {
+    const s = connect(path);
+    sockets.push(s);
+    const lines: unknown[] = [];
+    let ended = false;
+    let buf = "";
+    s.on("data", (d) => {
+      buf += d.toString();
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        lines.push(JSON.parse(buf.slice(0, nl)));
+        buf = buf.slice(nl + 1);
+      }
+    });
+    s.on("close", () => {
+      ended = true;
+    });
+    s.on("error", () => {});
+    return { s, lines, ended: () => ended, send: (o: unknown) => s.write(`${typeof o === "string" ? o : JSON.stringify(o)}\n`) };
+  }
+
+  it.skipIf(windows)("writes a key only the account can read, by a socket only it can open", async () => {
+    const { key, keyFile } = await openDoor();
+    expect(key).toMatchObject({ v: 1, pid: process.pid, app: "0.0.0-test" });
+    expect(key.token).toMatch(/^[0-9a-f]{64}$/);
+    expect(statSync(keyFile).mode & 0o777).toBe(0o600);
+    expect(statSync(key.socket).mode & 0o777).toBe(0o600);
+    expect(statSync(join(key.socket, "..")).mode & 0o777).toBe(0o700);
+  });
+
+  it("lets in only who says hello with the key, then passes on what they ask", async () => {
+    const { key, heard, gone } = await openDoor();
+    const wrong = knock(key.socket);
+    wrong.send({ op: "hello", v: 1, token: "b".repeat(64), agent: "opsdu:claude-code" });
+    await expect.poll(() => wrong.ended()).toBe(true);
+    expect(wrong.lines).toEqual([{ ev: "error", error: "hello" }]);
+
+    const first = knock(key.socket);
+    first.send({ op: "run", id: "1", program: "return 1" });
+    await expect.poll(() => first.ended()).toBe(true);
+    expect(heard).toEqual([]);
+
+    const c = knock(key.socket);
+    c.send({ op: "hello", v: 1, token: key.token, agent: "opsdu:claude-code" });
+    await expect.poll(() => c.lines.length).toBe(1);
+    expect(c.lines[0]).toEqual({ ev: "hello", v: 1, app: "0.0.0-test" });
+    c.send({ op: "run", id: "7", program: "return 1" });
+    c.send("not json");
+    await expect.poll(() => heard.length).toBe(1);
+    expect(heard[0][0].agent).toBe("opsdu:claude-code");
+    expect(heard[0][1]).toEqual({ op: "run", id: "7", program: "return 1", profile: "default", timeout_ms: RUN_MS });
+    await expect.poll(() => c.lines.length).toBe(2);
+    expect(c.lines[1]).toEqual({ ev: "error", error: "frame" });
+
+    c.s.end();
+    await expect.poll(() => gone.length).toBe(1);
+    expect(gone[0]).toBe(heard[0][0]);
+    expect(gone[0].gone).toBe(true);
+  });
+
+  it("closes: everyone in goes, and the key with it", async () => {
+    const { key, keyFile } = await openDoor();
+    const c = knock(key.socket);
+    c.send({ op: "hello", v: 1, token: key.token, agent: "opsdu:claude-code" });
+    await expect.poll(() => c.lines.length).toBe(1);
+    door!.close();
+    await expect.poll(() => c.ended()).toBe(true);
+    expect(() => statSync(keyFile)).toThrow();
+    const late = knock(key.socket);
+    await expect.poll(() => late.ended()).toBe(true);
+  });
+});
