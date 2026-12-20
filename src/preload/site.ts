@@ -1,0 +1,28 @@
+// The sites' own preload (cap `site-signin`, main/siteSignIn.ts): put on the
+// sites' sessions, not on the page's, so it runs at the top of every site
+// tab's documents before the site's scripts, in a world of its own. It asks
+// the shell once, synchronously, what this document is lent; the shell answers
+// only a mafold.com document of a session that lends, and this writes it into
+// the document's own storage (client-shared/browserSignIn.ts `applyLend`).
+// Everything else gets nothing, and nothing here is reachable from the site.
+
+import { ipcRenderer } from "electron";
+
+import { applyLend, type Lend } from "../shared/browserSignIn.generated";
+import { IPC } from "../shared/desktopHost.generated";
+
+try {
+  const said = ipcRenderer.sendSync(IPC.siteSignInTake) as { lend: Lend | null } | null;
+  if (said) {
+    applyLend(
+      {
+        get: (k) => window.localStorage.getItem(k),
+        set: (k, v) => window.localStorage.setItem(k, v),
+        remove: (k) => window.localStorage.removeItem(k),
+      },
+      said.lend,
+    );
+  }
+} catch {
+  // No storage (a sandboxed frame, an opaque origin): nothing to sign in.
+}
