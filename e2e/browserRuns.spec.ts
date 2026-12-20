@@ -1,0 +1,482 @@
+// An agent's browser program (cap `browser-runs`, src/main/browserRuns/), in
+// the real shell: the door open only while the page listens, a program handed
+// over once through it, working in a tab the page opened in the background —
+// real presses and typing, never a password field — in a sandbox with no
+// network, stopped at once by the page or by its client going, and waiting
+// while the person has its tabs. The fixture page plays the page: it opens
+// each tab asked for as a `<webview>`, laid out and out of sight, as
+// sites.spec.ts and siteAgent.spec.ts do; the test plays the agent's client.
+
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { connect, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { expect, test } from "@playwright/test";
+
+import { launch, startOrigins, type Launched, type Origins } from "./fixtures";
+
+const AGENT = "opsdu:claude-code";
+
+let origins: Origins;
+let l: Launched;
+const sockets: Socket[] = [];
+
+test.beforeAll(async () => {
+  origins = await startOrigins();
+});
+test.afterAll(async () => {
+  await origins.close();
+});
+test.afterEach(async () => {
+  for (const s of sockets.splice(0)) s.destroy();
+  await l?.app.close();
+});
+
+interface PageRuns {
+  /** Every `browser-runs` event, as the page heard it. */
+  heard: Array<Record<string, unknown>>;
+  /** How a tab of a run is kept out of sight. */
+  hide: string;
+  /** How it answers an ask: with the tab it made, nothing, or another tab. */
+  answer: "made" | "none" | "old";
+  old: number;
+  off: () => void;
+}
+
+/** The page's half: listen, and open each tab asked for. */
+async function open(confirm: "yes" | "no" = "yes"): Promise<void> {
+  l = await launch(origins.web, origins.api, { MAFOLD_DESKTOP_TEST_CONFIRM: confirm });
+  await l.page.waitForSelector("#h");
+  await listen();
+}
+
+const listen = () =>
+  l.page.evaluate(() => {
+    const host = (window as unknown as { mafoldHost: { on(n: string, cb: (e: Record<string, unknown>) => void): () => void; browserRuns: { tab(ask: string, tab: number | null): void } } }).mafoldHost;
+    const w = window as unknown as { __runs: PageRuns; __tabs: Map<number, HTMLElement> };
+    const tabs = (w.__tabs = new Map());
+    const runs: PageRuns = (w.__runs = { heard: [], hide: "opacity:0;pointer-events:none", answer: "made", old: 0, off: () => {} });
+    runs.off = host.on("browser-runs", (e) => {
+      runs.heard.push(e);
+      if (e.kind === "close") tabs.get(e.tab as number)?.remove();
+      if (e.kind !== "open" || runs.answer === "none") return;
+      const v = document.createElement("webview") as HTMLElement & { getWebContentsId(): number };
+      v.setAttribute("partition", e.profile === "default" ? "persist:mafold-sites" : `persist:mafold-profile-${e.profile as string}`);
+      v.setAttribute("src", e.url as string);
+      // A background tab: laid out, drawn, and out of sight (the contract's
+      // see-through), unless a test hides it otherwise.
+      v.style.cssText = `position:fixed;left:0;top:0;width:800px;height:600px;display:flex;${runs.hide}`;
+      // Its id is there by `dom-ready` (at `did-attach` it may not be yet).
+      v.addEventListener(
+        "dom-ready",
+        () => {
+          const id = v.getWebContentsId();
+          tabs.set(id, v);
+          host.browserRuns.tab(e.ask as string, runs.answer === "old" ? runs.old : id);
+        },
+        { once: true },
+      );
+      document.body.append(v);
+    });
+  });
+
+const heard = () => l.page.evaluate(() => (window as unknown as { __runs: PageRuns }).__runs.heard.slice());
+const keyFile = () => join(l.dirs.mafoldHome, "browser-door.json");
+const readKey = (): { socket: string; token: string } | null => {
+  try {
+    return JSON.parse(readFileSync(keyFile(), "utf8")) as { socket: string; token: string };
+  } catch {
+    return null;
+  }
+};
+
+/** What the agent's client hears, and how it says things. */
+interface Client {
+  s: Socket;
+  lines: Array<Record<string, unknown>>;
+  closed: () => boolean;
+  send(o: unknown): void;
+}
+
+async function knock(): Promise<Client> {
+  await expect.poll(() => readKey()).not.toBeNull();
+  const key = readKey()!;
+  const s = connect(key.socket);
+  sockets.push(s);
+  const lines: Array<Record<string, unknown>> = [];
+  let closed = false;
+  let buf = "";
+  s.on("data", (d) => {
+    buf += d.toString();
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      lines.push(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
+      buf = buf.slice(nl + 1);
+    }
+  });
+  s.on("close", () => {
+    closed = true;
+  });
+  s.on("error", () => {});
+  const c: Client = { s, lines, closed: () => closed, send: (o) => s.write(`${JSON.stringify(o)}\n`) };
+  c.send({ op: "hello", v: 1, token: key.token, agent: AGENT });
+  await expect.poll(() => lines[0]?.ev).toBe("hello");
+  return c;
+}
+
+let asked = 0;
+
+/** Hand a program over: its run's id, once the door names it. */
+async function start(c: Client, program: string, extra: Record<string, unknown> = {}): Promise<string> {
+  const id = `r${(asked += 1)}`;
+  c.send({ op: "run", id, program, ...extra });
+  await expect.poll(() => c.lines.find((x) => x.ev === "run" && x.id === id)).toBeTruthy();
+  return c.lines.find((x) => x.ev === "run" && x.id === id)!.run as string;
+}
+
+const doneOf = (c: Client, run: string) => c.lines.find((x) => x.ev === "done" && x.run === run);
+async function done(c: Client, run: string, timeout = 30_000): Promise<Record<string, unknown>> {
+  await expect.poll(() => doneOf(c, run), { timeout }).toBeTruthy();
+  return doneOf(c, run)!;
+}
+
+/** Evaluate in the run's tab (the newest `<webview>` guest). */
+const inTab = <T = unknown>(js: string): Promise<T> =>
+  l.app.evaluate(({ webContents }, code) => {
+    const guests = webContents.getAllWebContents().filter((w) => w.getType() === "webview");
+    return guests.sort((a, b) => b.id - a.id)[0]!.mainFrame.executeJavaScript(code);
+  }, js) as Promise<T>;
+
+test("the door is open only while the page listens, and lets in only who has the key", async () => {
+  l = await launch(origins.web, origins.api);
+  await l.page.waitForSelector("#h");
+  const caps = await l.page.evaluate(() => (window as unknown as { mafoldHost: { caps: string[] } }).mafoldHost.caps);
+  expect(caps).toContain("browser-runs");
+  await new Promise((r) => setTimeout(r, 300));
+  expect(readKey()).toBeNull();
+
+  await listen();
+  const c = await knock();
+  expect(c.lines[0]).toMatchObject({ ev: "hello", v: 1 });
+
+  // The wrong key is shown the way out.
+  const key = readKey()!;
+  const wrong = connect(key.socket);
+  sockets.push(wrong);
+  let wrongSaid = "";
+  wrong.on("data", (d) => (wrongSaid += d.toString()));
+  wrong.on("error", () => {});
+  wrong.write(`${JSON.stringify({ op: "hello", v: 1, token: "0".repeat(64), agent: AGENT })}\n`);
+  await expect.poll(() => wrongSaid).toContain('"error":"hello"');
+
+  // Nobody listens: the door shuts, and whoever was in goes.
+  await l.page.evaluate(() => (window as unknown as { __runs: PageRuns }).__runs.off());
+  await expect.poll(() => readKey()).toBeNull();
+  await expect.poll(() => c.closed()).toBe(true);
+});
+
+test("a program opens a tab in the background and works in it: real presses and typing, never a password field", async () => {
+  await open();
+  const c = await knock();
+  const site = `${origins.api}/agent-site`;
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(site)});
+     const seen = await tab.look();
+     console.log("looked", seen.title);
+     await tab.click("Press me");
+     await tab.fill("Your name", "hello");
+     let password = "typed";
+     try { await tab.fill("Password", "hunter2"); } catch (e) { password = e.code; }
+     let typed = "typed";
+     await tab.click("Password");
+     try { await tab.type("hunter2"); } catch (e) { typed = e.code; }
+     const shot = await tab.shot("after");
+     let cookies = "read";
+     try { await tab.cdp("Network.getAllCookies"); } catch (e) { cookies = e.code; }
+     const tree = await tab.cdp("Accessibility.getFullAXTree");
+     const page = await tab.read();
+     return { id: tab.id, names: seen.items.map((i) => i.role + " " + i.name), password, typed, shot, cookies, nodes: tree.nodes.length > 0, text: page.text.includes("Play with me") };`,
+  );
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  const v = d.value as Record<string, unknown>;
+  expect(v.names).toEqual(expect.arrayContaining(["button Press me", "text Your name", "password Password"]));
+  expect(v).toMatchObject({ password: "password", typed: "password", cookies: "refused", nodes: true, text: true });
+  expect(v.shot).toMatchObject({ name: "after" });
+
+  // What the site saw: a real press, the name typed, the password untouched.
+  expect(await inTab("window.__pressed")).toBe(1);
+  expect(await inTab("document.getElementById('press').dataset.trusted")).toBe("true");
+  expect(await inTab("document.getElementById('name').value")).toBe("hello");
+  expect(await inTab("document.getElementById('secret').value")).toBe("");
+
+  // What the agent got: its log, a picture, how the run went.
+  expect(c.lines.find((x) => x.ev === "log")).toMatchObject({ run, text: "looked fixture" });
+  const shot = c.lines.find((x) => x.ev === "shot") as { name: string; jpeg: string };
+  expect(shot.name).toBe("after");
+  expect(Buffer.from(shot.jpeg, "base64").subarray(0, 2).toString("hex")).toBe("ffd8");
+  expect(c.lines.filter((x) => x.ev === "state").map((x) => x.state)).toEqual(["working"]);
+
+  // What the page heard: the ask, and the run's states with its tab.
+  const h = await heard();
+  const ask = h.find((e) => e.kind === "open")!;
+  expect(ask).toMatchObject({ run, agent: AGENT, profile: "default", url: site });
+  const states = h.filter((e) => e.kind === "state");
+  expect(states.at(-1)).toMatchObject({ run, state: "done", tabs: [v.id] });
+
+  // The tab stays, the person's: no longer held, its debugger let go.
+  await expect
+    .poll(() => l.app.evaluate(({ webContents }, id) => webContents.fromId(id)?.debugger.isAttached(), v.id as number))
+    .toBe(false);
+});
+
+test("a field is called what its label says: wrapped in one, pointed at by one, or by its name", async () => {
+  await open();
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(origins.api + "/agent-form")});
+     const before = (await tab.look()).items.map((i) => i.role + " " + i.name);
+     await tab.fill("Customer name:", "Ops");
+     await tab.fill("Telephone", "555");
+     await tab.fill("E-mail address", "ops@example.com");
+     await tab.fill("coupon", "FREE");
+     await tab.click("Thick crust");
+     const after = (await tab.look()).items.map((i) => i.role + " " + i.name);
+     await tab.click("Submit order");
+     return { before, after };`,
+  );
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  const v = d.value as { before: string[]; after: string[] };
+  expect(v.before).toEqual([
+    "text Customer name:",
+    "tel Telephone",
+    "text E-mail address",
+    "select Size = Small",
+    "radio Thin crust",
+    "radio Thick crust",
+    "text coupon",
+    "submit Submit order",
+  ]);
+  expect(v.after).toContain("radio Thick crust = checked");
+  await expect.poll(() => inTab("JSON.stringify(window.__sent || null)")).toBe(JSON.stringify({ custname: "Ops", custtel: "555", custemail: "ops@example.com", size: "Small", crust: "thick", coupon: "FREE" }));
+});
+
+test("a tab the page doesn't draw is still pressed and typed in; its picture, if none, says why", async () => {
+  await open();
+  // How the Desk hides the tabs not shown: not drawn at all.
+  await l.page.evaluate(() => Object.assign((window as unknown as { __runs: PageRuns }).__runs, { hide: "visibility:hidden" }));
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(origins.api + "/agent-site")});
+     await tab.click("Press me");
+     await tab.fill("Your name", "hidden");
+     try { await tab.shot(); return "shot"; } catch (e) { return e.code + ": " + e.message; }`,
+  );
+  const d = await done(c, run, 20_000);
+  // Linux draws nothing there (UnknownVizError); whatever an OS does, a
+  // picture either comes or says why, and never hangs the run.
+  expect(d).toMatchObject({ ok: true, value: expect.stringMatching(/^(shot|failed: the tab isn't drawn)/) });
+  if (process.platform === "linux") expect(d.value).toMatch(/^failed: the tab isn't drawn/);
+  expect(await inTab("window.__pressed")).toBe(1);
+  expect(await inTab("document.getElementById('name').value")).toBe("hidden");
+});
+
+test("the program has no Node, no network and no windows: only its tabs", async () => {
+  await open();
+  const c = await knock();
+  const run = await start(
+    c,
+    `let reached = "refused";
+     try { await fetch(${JSON.stringify(origins.api + "/third")}); reached = "reached"; } catch {}
+     let socket = "refused";
+     try { await new Promise((ok, no) => { const w = new WebSocket("ws://127.0.0.1:9/"); w.onopen = ok; w.onerror = no; }); socket = "reached"; } catch {}
+     return { require: typeof require, process: typeof process, module: typeof module, reached, socket, popup: window.open(${JSON.stringify(origins.api + "/third")}) === null, origin: location.origin };`,
+  );
+  const d = await done(c, run);
+  expect(d).toMatchObject({ ok: true, value: { require: "undefined", process: "undefined", module: "undefined", reached: "refused", socket: "refused", popup: true, origin: "null" } });
+  expect(l.external()).toEqual([]);
+});
+
+test("select picks an option of a list by its words or its value; the page hears input and change", async () => {
+  await open();
+  await l.page.evaluate(() => Object.assign((window as unknown as { __runs: PageRuns }).__runs, { hide: "visibility:hidden" }));
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(origins.api + "/select-site")});
+     const seen = await tab.look();
+     const list = seen.items.find((i) => i.role === "select");
+     const two = await tab.select("Dropdown", "Two");
+     const one = await tab.select(list.ref, "1");
+     const why = async (f) => { try { await f(); return "picked"; } catch (e) { return e.code + ": " + e.message; } };
+     return { list: list.name, two, one, none: await why(() => tab.select("Dropdown", "Nine")), off: await why(() => tab.select("Dropdown", "Three")), button: await why(() => tab.select("Not a list", "One")) };`,
+  );
+  const d = await done(c, run, 20_000);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  expect(d.value).toEqual({
+    list: "Dropdown (select)",
+    two: { value: "2", label: "Two" },
+    one: { value: "1", label: "One" },
+    none: 'missing: "Dropdown" has no option "Nine"; it has: Open this select menu | One | Two | Three',
+    off: 'refused: "Three" can\'t be picked now (disabled)',
+    button: 'call: "Not a list" is a <button>, not a list: click it, then click the option',
+  });
+  expect(await inTab("document.getElementById('pick').value")).toBe("1");
+  expect(await inTab("window.__heard")).toEqual(["input 2", "change 2", "input 1", "change 1"]);
+});
+
+test("Stop ends a program that never stops, at once; so does its client going", async () => {
+  await open();
+  const c = await knock();
+  const run = await start(c, `await browser.open(${JSON.stringify(origins.api + "/agent-site")}); while (true) {}`);
+  await expect.poll(async () => (await heard()).some((e) => e.kind === "state" && e.run === run && (e.tabs as number[]).length === 1)).toBe(true);
+  const runners = () => l.app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getURL().startsWith("data:text/html") && w.getURL().includes("mafold%20run")).length);
+  expect(await runners()).toBe(1);
+  const t0 = Date.now();
+  await l.page.evaluate((r) => (window as unknown as { mafoldHost: { browserRuns: { stop(r: string): void } } }).mafoldHost.browserRuns.stop(r), run);
+  expect(await done(c, run, 5_000)).toMatchObject({ ok: false, error: "stopped" });
+  expect(Date.now() - t0).toBeLessThan(3_000);
+  await expect.poll(runners).toBe(0);
+  await expect.poll(async () => (await heard()).filter((e) => e.kind === "state" && e.run === run).at(-1)?.state).toBe("stopped");
+
+  const second = await start(c, "await sleep(60000)");
+  await expect.poll(async () => (await heard()).some((e) => e.kind === "state" && e.run === second)).toBe(true);
+  c.s.destroy();
+  await expect.poll(async () => (await heard()).filter((e) => e.kind === "state" && e.run === second).at(-1)?.state).toBe("stopped");
+  await expect.poll(runners).toBe(0);
+});
+
+test("asked for a step, it waits until the person hands the tabs back; taken over, it waits too", async () => {
+  await open();
+  const c = await knock();
+  const site = `${origins.api}/agent-site`;
+  const run = await start(c, `const tab = await browser.open(${JSON.stringify(site)}); await browser.ask("Approve the passkey"); return (await tab.read()).title;`);
+  await expect.poll(() => c.lines.find((x) => x.ev === "state" && x.state === "needs-you")).toMatchObject({ run, why: "Approve the passkey" });
+  await expect.poll(async () => (await heard()).filter((e) => e.kind === "state").at(-1)).toMatchObject({ run, state: "needs-you", why: "Approve the passkey" });
+  await new Promise((r) => setTimeout(r, 500));
+  expect(doneOf(c, run)).toBeUndefined();
+  const control = (r: string, to: string) => l.page.evaluate(([r2, t]) => (window as unknown as { mafoldHost: { browserRuns: { control(r: string, to: string): void } } }).mafoldHost.browserRuns.control(r2, t), [r, to] as const);
+  await control(run, "agent");
+  expect(await done(c, run)).toMatchObject({ ok: true, value: "fixture" });
+
+  // Taken over while it works: what it does in its tabs waits, until handed back.
+  const second = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(site)});
+     console.log("opened");
+     let n = 0;
+     while (n < 30) { await tab.look(); n += 1; console.log("n" + n); await sleep(50); }
+     return n;`,
+  );
+  const logs = () => c.lines.filter((x) => x.ev === "log" && x.run === second).length;
+  await expect.poll(logs).toBeGreaterThan(2);
+  await control(second, "you");
+  await expect.poll(() => c.lines.some((x) => x.ev === "state" && x.run === second && x.state === "yours")).toBe(true);
+  const held = logs();
+  await new Promise((r) => setTimeout(r, 1000));
+  // One look already on its way may land.
+  expect(logs()).toBeLessThanOrEqual(held + 1);
+  expect(doneOf(c, second)).toBeUndefined();
+  await control(second, "agent");
+  expect(await done(c, second)).toMatchObject({ ok: true, value: 30 });
+});
+
+test("the person's no: nothing runs, and the page never hears of it", async () => {
+  await open("no");
+  const c = await knock();
+  const denied = await start(c, "return 1");
+  expect(await done(c, denied)).toMatchObject({ ok: false, error: "denied" });
+  expect((await heard()).filter((e) => e.run === denied)).toEqual([]);
+});
+
+test("a tab the person already had, a syntax error, a run past its time and a profile that isn't there get nothing", async () => {
+  await open();
+  // A tab of the person's: handed over in place of the one asked for.
+  const old = await l.page.evaluate(
+    (src) =>
+      new Promise<number>((resolve) => {
+        const v = document.createElement("webview") as HTMLElement & { getWebContentsId(): number };
+        v.setAttribute("partition", "persist:mafold-sites");
+        v.setAttribute("src", src);
+        v.style.cssText = "position:fixed;left:0;top:0;width:400px;height:300px;display:flex";
+        v.addEventListener("dom-ready", () => resolve(v.getWebContentsId()), { once: true });
+        document.body.append(v);
+      }),
+    `${origins.api}/agent-site`,
+  );
+  await l.page.evaluate((id) => Object.assign((window as unknown as { __runs: PageRuns }).__runs, { answer: "old", old: id }), old);
+  const c2 = await knock();
+  const swapped = await start(c2, `try { await browser.open(${JSON.stringify(origins.api + "/agent-site")}); return "opened"; } catch (e) { return e.code; }`);
+  expect(await done(c2, swapped)).toMatchObject({ ok: true, value: "tab" });
+
+  const wrong = await start(c2, "const = 1;");
+  const w = await done(c2, wrong);
+  expect(w).toMatchObject({ ok: false, error: "program" });
+  expect(String(w.message)).toMatch(/^SyntaxError: .*\(line 1\)$/);
+
+  const slow = await start(c2, "await sleep(20000)", { timeout_ms: 1500 });
+  expect(await done(c2, slow, 10_000)).toMatchObject({ ok: false, error: "timeout" });
+
+  c2.send({ op: "run", id: "nowhere", program: "return 1", profile: "p-00000000" });
+  await expect.poll(() => c2.lines.find((x) => x.ev === "error" && x.id === "nowhere")).toMatchObject({ error: "profile" });
+});
+
+/** The cli an agent runs (`mafold browser run`, mafold-cli src/browser.rs),
+ *  when one is built: its path in MAFOLD_E2E_CLI. CI builds none, so there
+ *  this is skipped; the door's half of the wire is the tests above, the cli's
+ *  is its own unit tests. */
+const CLI = process.env.MAFOLD_E2E_CLI ?? "";
+
+test("the cli hands a program over through the door: its log, its picture and its value come back", async () => {
+  test.skip(!CLI || !existsSync(CLI), "no cli built (MAFOLD_E2E_CLI)");
+  await open();
+  await expect.poll(() => readKey()).not.toBeNull();
+  // The cli finds the key in ~/.mafold, and asks the server who it is.
+  const home = mkdtempSync(join(tmpdir(), "mafold-cli-home-"));
+  symlinkSync(l.dirs.mafoldHome, join(home, ".mafold"));
+  const api = createHttpServer((req, res) => {
+    if (req.url === "/api/getMe") res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, result: { username: AGENT, display_name: "Claude", kind: "bot" } }));
+    else res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(api.address() as { port: number }).port}`;
+  const out = join(home, "shots");
+  const program = `const tab = await browser.open(${JSON.stringify(origins.api + "/agent-site")});
+    console.log("opened", (await tab.look()).title);
+    await tab.click("Press me");
+    await tab.shot("after");
+    return { pressed: true };`;
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: home, MAFOLD_BASE: base, MAFOLD_BOT_TOKEN: "mb_e2e" };
+  const cli = (...args: string[]) =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const p = spawn(CLI, args, { env });
+      let stdout = "";
+      let stderr = "";
+      p.stdout.on("data", (d) => (stdout += d));
+      p.stderr.on("data", (d) => (stderr += d));
+      p.on("close", (code) => resolve({ code, stdout, stderr }));
+    });
+  const said = await cli("browser", "run", "-c", program, "--out", out, "--json");
+  // As text: the log as it comes, the value last on a line of its own.
+  const text = await cli("browser", "run", "-c", `console.log("hi"); return { n: 2 };`);
+  const thrown = await cli("browser", "run", "-c", `throw new Error("nope")`);
+  api.close();
+  expect(text.code, text.stderr).toBe(0);
+  expect(text.stdout).toBe('hi\nresult: {"n":2}\n');
+  expect(thrown.code).toBe(1);
+  expect(thrown.stderr).toContain("the program threw: Error: nope");
+  expect(said.code, said.stderr).toBe(0);
+  const r = JSON.parse(said.stdout) as { ok: boolean; value: unknown; log: string[]; shots: Array<{ name: string; path: string }> };
+  expect(r).toMatchObject({ ok: true, value: { pressed: true }, log: ["opened fixture"] });
+  expect(r.shots).toEqual([{ name: "after", path: join(out, "after.jpg") }]);
+  // A real JPEG, from the tab the page opened.
+  expect(readFileSync(join(out, "after.jpg")).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+  expect(await inTab("window.__pressed")).toBe(1);
+});
