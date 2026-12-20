@@ -6,7 +6,8 @@
 // tab the person already had, whatever answers (a card runs in the page's
 // realm). While a run holds a tab it acts as if it had the keyboard (the
 // DevTools protocol's focus emulation: the person's own tab keeps the real
-// one), keeps time out of sight, and isn't frozen when the page of tabs is
+// one), keeps a session in each frame from another site (frames.ts: a press
+// gets into them only that way), keeps time out of sight, and isn't frozen when the page of tabs is
 // put away (siteFreeze.ts). When the run ends the tab stays, the person's.
 
 import { randomUUID } from "node:crypto";
@@ -31,6 +32,10 @@ interface Held {
   run: string;
   /** The debugger is attached by us, ours to detach. */
   ours: boolean;
+  /** Each frame from another site: its id ⇒ its session (frames.ts). */
+  frames: Map<string, string>;
+  /** The debugger's messages, heard while the run holds the tab. */
+  heard?: (e: unknown, method: string, params: Record<string, unknown>) => void;
 }
 
 export interface TabRun {
@@ -48,6 +53,12 @@ export class AgentTabs {
   /** A tab a run holds (siteFreeze.ts leaves its scripts running). */
   holds(c: WebContents): boolean {
     return this.held.has(c);
+  }
+
+  /** The sessions of the frames from other sites in a held tab (empty when
+   *  the debugger isn't ours to use: DevTools open on the tab). */
+  frames(c: WebContents): ReadonlyMap<string, string> {
+    return this.held.get(c)?.frames ?? new Map();
   }
 
   /** Ask the page for a tab on `url`: the tab, held for the run, or null. */
@@ -99,7 +110,7 @@ export class AgentTabs {
   }
 
   private hold(c: WebContents, run: string): void {
-    const h: Held = { run, ours: false };
+    const h: Held = { run, ours: false, frames: new Map() };
     this.held.set(c, h);
     c.once("destroyed", () => this.held.delete(c));
     c.setBackgroundThrottling(false);
@@ -112,10 +123,33 @@ export class AgentTabs {
         });
       }
       void c.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch((err: unknown) => log("browser run: no focus emulation:", String(err)));
+      this.followFrames(c, h);
     } catch (err) {
       // DevTools open on the tab has its debugger: the tab works, out of focus.
       log("browser run: tab not attached:", String(err));
     }
+  }
+
+  /** A session in each frame from another site, frames in frames included:
+   *  auto-attach, flattened, asked again in every frame it attaches. Nothing
+   *  waits on the debugger, and no `Runtime.enable` (plan.ts `CDP_ALLOWED`). */
+  private followFrames(c: WebContents, h: Held): void {
+    const follow = (session?: string) =>
+      void c.debugger.sendCommand("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, session).catch((err: unknown) => log("browser run: frames not followed:", String(err)));
+    h.heard = (_e, method, params) => {
+      if (method === "Target.attachedToTarget") {
+        const info = params.targetInfo as { targetId?: string; type?: string } | undefined;
+        const session = params.sessionId;
+        if (info?.type !== "iframe" || typeof info.targetId !== "string" || typeof session !== "string") return;
+        h.frames.set(info.targetId, session);
+        follow(session);
+      } else if (method === "Target.detachedFromTarget") {
+        for (const [frame, session] of h.frames) if (session === params.sessionId) h.frames.delete(frame);
+      }
+    };
+    c.debugger.on("message", h.heard);
+    c.debugger.once("detach", () => h.frames.clear());
+    follow();
   }
 
   /** The run is done with `c`: it is the person's again. */
@@ -124,6 +158,7 @@ export class AgentTabs {
     if (!h) return;
     this.held.delete(c);
     if (c.isDestroyed()) return;
+    if (h.heard) c.debugger.removeListener("message", h.heard);
     c.setBackgroundThrottling(true);
     if (!h.ours || !c.debugger.isAttached()) return;
     void c.debugger

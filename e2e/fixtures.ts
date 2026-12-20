@@ -119,6 +119,22 @@ export async function startOrigins(): Promise<Origins> {
 <button id="far">Far down</button>`));
       return;
     }
+    // A form whose fields are named only by their labels (httpbin's, 12-20):
+    // wrapped in one, pointed at by one, a select inside one, radios.
+    if (req.url === "/agent-form") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<form onsubmit="event.preventDefault(); window.__sent = Object.fromEntries(new FormData(this))">
+<p><label>Customer name: <input name="custname"></label></p>
+<p><label for="tel">Telephone</label> <input id="tel" name="custtel" type="tel"></p>
+<p><span id="mail-said">E-mail address</span> <input name="custemail" aria-labelledby="mail-said"></p>
+<p><label>Size <select name="size"><option>Small</option><option>Large</option></select></label></p>
+<p><label><input type="radio" name="crust" value="thin"> Thin crust</label> <label><input type="radio" name="crust" value="thick"> Thick crust</label></p>
+<p><input name="coupon"></p>
+<p><input type="submit" value="Submit order"></p>
+</form>`));
+      return;
+    }
     // A site that keeps going (siteFreeze.spec.ts): a timer that notes the
     // longest it went without a tick, and a video playing what the timer draws.
     if (req.url === "/busy-site") {

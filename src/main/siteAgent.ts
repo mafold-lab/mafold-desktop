@@ -52,6 +52,32 @@ export const KEY_CODES: Record<SiteAgentKey, string> = {
 /** What a person can press or type in, as a selector. */
 export const PRESSABLE = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
 
+/** What a thing is called, as the person reading the page would say it: its
+ *  `aria-label`, the words that label it (`aria-labelledby`, or a `<label>`
+ *  around it or `for` it — httpbin's form, 12-20: 5 of 13 fields had no name
+ *  without it), its title, its words, its placeholder, its alt; a field with
+ *  none of these, its `name`. A label's words are its own, not those of the
+ *  field in it (a `<select>`'s options). A password field never says its
+ *  words, only what labels it. A function, as source, for the scripts below
+ *  and pageApi.ts's. */
+export const NAME_JS = `((e) => {
+  const tag = e.tagName, field = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+  const own = (l) => {
+    let s = "";
+    const w = (l.ownerDocument || document).createTreeWalker(l, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (!n.parentElement || !n.parentElement.closest("select,textarea,script,style")) s += " " + n.data;
+    return s;
+  };
+  const root = e.getRootNode && e.getRootNode().getElementById ? e.getRootNode() : e.ownerDocument || document;
+  const by = (e.getAttribute("aria-labelledby") || "").split(/\\s+/).map((id) => id && root.getElementById(id)).filter(Boolean).map(own).join(" ");
+  const labels = field && e.labels ? [...e.labels].map(own).join(" ") : "";
+  const pressed = tag === "INPUT" && /^(submit|button|reset)$/.test(e.type) ? e.value : "";
+  const words = field ? pressed : e.innerText;
+  const said = [e.getAttribute("aria-label"), by, labels, e.getAttribute("title"), words, e.getAttribute("placeholder"), e.getAttribute("alt"), field ? e.getAttribute("name") : ""]
+    .map((s) => String(s || "").replace(/\\s+/g, " ").trim()).find((s) => s);
+  return said || "";
+})`;
+
 /** What can be acted on, read in the site's own document. Refs stay in the
  *  world's `__mfRefs` for `locate`. A password field says it is one, never
  *  what is in it. */
@@ -59,6 +85,7 @@ export const LOOK_SCRIPT = `(() => {
   const SEL = ${JSON.stringify(PRESSABLE)};
   const vw = innerWidth, vh = innerHeight, refs = new Map(), items = [];
   const clean = (s) => String(s || "").replace(/\\s+/g, " ").trim().slice(0, 80);
+  const name = ${NAME_JS};
   for (const el of document.querySelectorAll(SEL)) {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1 || r.bottom < -vh || r.top > vh * 3 || r.right < 0 || r.left > vw) continue;
@@ -67,8 +94,10 @@ export const LOOK_SCRIPT = `(() => {
     const tag = el.tagName;
     const pw = tag === "INPUT" && el.type === "password";
     const role = el.getAttribute("role") || (tag === "A" ? "link" : tag === "BUTTON" ? "button" : tag === "INPUT" ? (pw ? "password" : el.type || "text") : tag === "SELECT" ? "select" : tag === "TEXTAREA" ? "textbox" : tag === "SUMMARY" ? "summary" : "clickable");
-    const said = el.getAttribute("aria-label") || el.getAttribute("title") || (pw ? "" : el.innerText) || el.getAttribute("placeholder") || el.getAttribute("alt") || "";
-    const value = !pw && (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && el.value ? " = " + clean(el.value) : "";
+    const said = name(el);
+    const ticks = tag === "INPUT" && (el.type === "checkbox" || el.type === "radio");
+    const shown = pw || (tag === "INPUT" && /^(submit|button|reset|image)$/.test(el.type)) ? "" : ticks ? (el.checked ? "checked" : "") : (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && el.value;
+    const value = shown ? " = " + clean(shown) : "";
     const ref = "e" + (refs.size + 1);
     refs.set(ref, el);
     const item = { ref, role, name: clean(said) + value, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
@@ -87,7 +116,7 @@ export const locateScript = (ref: string): string => `(() => {
   const want = ${JSON.stringify(ref)}, refs = window.__mfRefs || new Map();
   let el = refs.get(want);
   if (!el || !el.isConnected) {
-    const said = (e) => (e.getAttribute("aria-label") || e.getAttribute("title") || e.innerText || e.getAttribute("placeholder") || "").replace(/\\s+/g, " ").trim();
+    const said = ${NAME_JS};
     const all = [...refs.values()].filter((e) => e.isConnected);
     el = all.find((e) => said(e) === want) || all.find((e) => said(e).startsWith(want + " ")) || all.find((e) => said(e).includes(want));
   }

@@ -234,6 +234,39 @@ test("a program opens a tab in the background and works in it: real presses and 
     .toBe(false);
 });
 
+test("a field is called what its label says: wrapped in one, pointed at by one, or by its name", async () => {
+  await open();
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(origins.api + "/agent-form")});
+     const before = (await tab.look()).items.map((i) => i.role + " " + i.name);
+     await tab.fill("Customer name:", "Ops");
+     await tab.fill("Telephone", "555");
+     await tab.fill("E-mail address", "ops@example.com");
+     await tab.fill("coupon", "FREE");
+     await tab.click("Thick crust");
+     const after = (await tab.look()).items.map((i) => i.role + " " + i.name);
+     await tab.click("Submit order");
+     return { before, after };`,
+  );
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  const v = d.value as { before: string[]; after: string[] };
+  expect(v.before).toEqual([
+    "text Customer name:",
+    "tel Telephone",
+    "text E-mail address",
+    "select Size = Small",
+    "radio Thin crust",
+    "radio Thick crust",
+    "text coupon",
+    "submit Submit order",
+  ]);
+  expect(v.after).toContain("radio Thick crust = checked");
+  await expect.poll(() => inTab("JSON.stringify(window.__sent || null)")).toBe(JSON.stringify({ custname: "Ops", custtel: "555", custemail: "ops@example.com", size: "Small", crust: "thick", coupon: "FREE" }));
+});
+
 test("a tab the page doesn't draw is still pressed and typed in; its picture, if none, says why", async () => {
   await open();
   // How the Desk hides the tabs not shown: not drawn at all.

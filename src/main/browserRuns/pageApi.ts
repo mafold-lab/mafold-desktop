@@ -6,16 +6,20 @@
 // address only where a tab may go. One difference: the tab is in the
 // background, so nothing here takes the keyboard from the person's own tab
 // (tabs.ts emulates the focus), and asking whether the keyboard is in a
-// password field doesn't hang on the tab having it.
+// password field doesn't hang on the tab having it. And a press goes to the
+// frame under it, a wheel over a frame from another site scrolls it by script
+// (frames.ts): the page holds a tab out of sight in a way an iframe from
+// another site gets neither a press nor a wheel through.
 
 import type { WebContents } from "electron";
 
 import { decideSiteNavigation } from "../policy";
 import type { Shell } from "../shell";
-import { KEY_CODES, LENT_TEXT, LOOK_SCRIPT, PRESSABLE } from "../siteAgent";
+import { KEY_CODES, LENT_TEXT, LOOK_SCRIPT, NAME_JS, PRESSABLE } from "../siteAgent";
 import { showsLentMafold } from "../siteSignIn";
 import { unsealed } from "../sites";
 import type { SiteAgentKey, SiteAgentLook } from "../../shared/desktopHost.generated";
+import { framePath, scrollIn, type FramePoint, type Send } from "./frames";
 import { CDP_ALLOWED, CDP_TYPING, LOAD_MS, MAX_ANSWER, MAX_READ, RunCallError } from "./plan";
 
 /** The scripts' world in the tab's top frame (siteAgent.ts uses 1999, siteFreeze.ts 1998). */
@@ -38,7 +42,7 @@ export const findScript = (target: string, select: boolean): string => `(() => {
   const want = ${JSON.stringify(target)}, refs = window.__mfRefs || new Map();
   let el = refs.get(want);
   if (!el || !el.isConnected) {
-    const said = (e) => (e.getAttribute("aria-label") || e.getAttribute("title") || e.innerText || e.getAttribute("placeholder") || "").replace(/\\s+/g, " ").trim();
+    const said = ${NAME_JS};
     const pick = (all) => all.find((e) => said(e) === want) || all.find((e) => said(e).startsWith(want + " ")) || all.find((e) => said(e).includes(want));
     const shown = (e) => { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; };
     el = pick([...refs.values()].filter((e) => e.isConnected)) || pick([...document.querySelectorAll(${JSON.stringify(PRESSABLE)})].filter(shown));
@@ -54,6 +58,10 @@ export const findScript = (target: string, select: boolean): string => `(() => {
   const r = el.getBoundingClientRect();
   return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), pw };
 })()`;
+
+/** The pointer's events of `Input.dispatchMouseEvent` that go to the frame
+ *  under them; a wheel over one scrolls it by script (frames.ts). */
+const PRESS_TYPES: ReadonlySet<unknown> = new Set(["mousePressed", "mouseReleased", "mouseMoved"]);
 
 /** Whether this frame's keyboard is in a password field, shadow roots
  *  included. Not whether the frame has the focus: a background tab never has. */
@@ -87,7 +95,40 @@ async function inPassword(c: WebContents): Promise<boolean> {
 }
 
 export class PageApi {
-  constructor(private readonly shell: Shell) {}
+  /** Tabs whose last press went into a frame from another site: its session. */
+  private readonly pressedFar = new WeakMap<WebContents, string>();
+
+  constructor(
+    private readonly shell: Shell,
+    /** The sessions of a held tab's frames from other sites (tabs.ts). */
+    private readonly frames: (c: WebContents) => ReadonlyMap<string, string>,
+  ) {}
+
+  /** The frames from other sites under a point of the tab, the top frame
+   *  first, with the point in each — the top frame alone when the tab has no
+   *  frames to follow (DevTools open on it). */
+  private async framePath(c: WebContents, x: number, y: number): Promise<FramePoint[]> {
+    const frames = this.frames(c);
+    if (frames.size === 0 || !c.debugger.isAttached()) return [{ x, y }];
+    return framePath(this.send(c), frames, x, y);
+  }
+
+  private async frameAt(c: WebContents, x: number, y: number): Promise<FramePoint> {
+    const path = await this.framePath(c, x, y);
+    return path[path.length - 1];
+  }
+
+  private send(c: WebContents): Send {
+    return (method, params, session) => c.debugger.sendCommand(method, params, session) as Promise<unknown>;
+  }
+
+  /** A wheel at a point: over a frame from another site, that frame scrolls
+   *  by script (frames.ts `scrollIn`); otherwise, or when no frame there can
+   *  move, false — the top frame's real wheel is the caller's. */
+  private async scrolledInFrames(c: WebContents, x: number, y: number, dx: number, dy: number): Promise<boolean> {
+    const path = await this.framePath(c, x, y);
+    return path.length > 1 && scrollIn(this.send(c), path, dx, dy);
+  }
 
   /** Nothing is read or done on a mafold.com page signed in as the person. */
   private lent(c: WebContents): void {
@@ -119,18 +160,30 @@ export class PageApi {
     return { x: Math.round(box.x + box.w / 2), y: Math.round(box.y + box.h / 2), pw: box.pw };
   }
 
-  private press(c: WebContents, x: number, y: number): void {
+  private async press(c: WebContents, x: number, y: number): Promise<void> {
+    const at = await this.frameAt(c, x, y);
+    this.pressed(c, at);
+    if (at.session) {
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
+        await c.debugger.sendCommand("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 }, at.session);
+      return;
+    }
     const real = unsealed(c);
     real.sendInputEvent({ type: "mouseMove", x, y });
     real.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
     real.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
   }
 
+  private pressed(c: WebContents, at: FramePoint): void {
+    if (at.session) this.pressedFar.set(c, at.session);
+    else this.pressedFar.delete(c);
+  }
+
   /** A real press, where the thing is. */
   async click(c: WebContents, target: string): Promise<void> {
     this.lent(c);
     const at = await this.find(c, target, false);
-    this.press(c, at.x, at.y);
+    await this.press(c, at.x, at.y);
   }
 
   /** Press a field, and write `text` over what is in it. Never a password
@@ -139,17 +192,29 @@ export class PageApi {
     this.lent(c);
     const at = await this.find(c, target, false);
     if (at.pw) throw new RunCallError("password", "that's a password field");
-    this.press(c, at.x, at.y);
+    await this.press(c, at.x, at.y);
     await this.find(c, target, true);
     if (await inPassword(c)) throw new RunCallError("password", "the keyboard is in a password field");
-    if (text) await unsealed(c).insertText(text);
+    if (text) await this.insert(c, text);
     else unsealed(c).sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
   }
 
   async type(c: WebContents, text: string): Promise<void> {
     this.lent(c);
     if (await inPassword(c)) throw new RunCallError("password", "the keyboard is in a password field");
-    await unsealed(c).insertText(text);
+    await this.insert(c, text);
+  }
+
+  /** Text where the keyboard is. Electron's own `insertText` never settles
+   *  once a press put the keyboard in a frame from another site (the e2e,
+   *  12-20), so there it goes through the protocol, to that frame's own
+   *  session — sent to the tab's top target, it typed nothing once the run
+   *  had used other tabs (Stripe's email, cicd 12-20), and in the top frame
+   *  nothing on some sites (httpbin's form). */
+  private async insert(c: WebContents, text: string): Promise<void> {
+    const far = this.pressedFar.get(c);
+    if (far && c.debugger.isAttached()) await c.debugger.sendCommand("Input.insertText", { text }, far);
+    else await unsealed(c).insertText(text);
   }
 
   async key(c: WebContents, key: SiteAgentKey): Promise<void> {
@@ -165,6 +230,7 @@ export class PageApi {
   async scroll(c: WebContents, by: number): Promise<void> {
     this.lent(c);
     const [w, h] = await inWorld<[number, number]>(c, "[innerWidth, innerHeight]");
+    if (await this.scrolledInFrames(c, Math.round(w / 2), Math.round(h / 2), 0, by)) return;
     // Chromium's wheel: a negative delta moves the page down.
     unsealed(c).sendInputEvent({ type: "mouseWheel", x: Math.round(w / 2), y: Math.round(h / 2), deltaX: 0, deltaY: -by, canScroll: true });
   }
@@ -209,7 +275,21 @@ export class PageApi {
     this.lent(c);
     if (CDP_TYPING.has(method) && (await inPassword(c))) throw new RunCallError("password", "the keyboard is in a password field");
     if (!c.debugger.isAttached()) throw new RunCallError("failed", "the tab has no protocol now (DevTools is open on it?)");
-    const answer = (await c.debugger.sendCommand(method, params)) as unknown;
+    let session: string | undefined;
+    if (method === "Input.dispatchMouseEvent" && params.type === "mouseWheel" && typeof params.x === "number" && typeof params.y === "number") {
+      const dx = typeof params.deltaX === "number" ? params.deltaX : 0;
+      const dy = typeof params.deltaY === "number" ? params.deltaY : 0;
+      if (await this.scrolledInFrames(c, params.x, params.y, dx, dy)) return {};
+    }
+    if (method === "Input.dispatchMouseEvent" && PRESS_TYPES.has(params.type) && typeof params.x === "number" && typeof params.y === "number") {
+      const at = await this.frameAt(c, params.x, params.y);
+      if (params.type === "mousePressed") this.pressed(c, at);
+      if (at.session) {
+        session = at.session;
+        params = { ...params, x: at.x, y: at.y };
+      }
+    }
+    const answer = (await c.debugger.sendCommand(method, params, session)) as unknown;
     const json = JSON.stringify(answer ?? null);
     if (json.length > MAX_ANSWER) throw new RunCallError("failed", `the answer is ${json.length} characters, past ${MAX_ANSWER}`);
     return answer ?? null;

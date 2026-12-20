@@ -149,7 +149,7 @@ export class BrowserRuns {
     private readonly o: BrowserRunsOptions,
   ) {
     this.tabs = new AgentTabs(shell);
-    this.page = new PageApi(shell);
+    this.page = new PageApi(shell, (c) => this.tabs.frames(c));
     this.door = new Door({
       home: o.home,
       data: o.data,
