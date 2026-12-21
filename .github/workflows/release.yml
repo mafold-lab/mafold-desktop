@@ -41,7 +41,8 @@ env:
 jobs:
   build-mac:
     if: ${{ !startsWith(github.ref_name, 'live/') }}
-    runs-on: macos-latest
+    # GitHub's arm64 Macs ran out (12-21: "not acquired … capacity constraints"); vars.MAC_RUNNER moves the build, e.g. macos-15-intel. The script builds both archs on either.
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
