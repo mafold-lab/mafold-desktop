@@ -385,6 +385,7 @@ if (webOrigin && window.location.origin === webOrigin) {
     windowControl: (action: WindowAction) => ipcRenderer.send(IPC.windowControl, action),
     setWindowLayout: (layout: WindowLayout) => ipcRenderer.send(IPC.setWindowLayout, layout),
     setWindowCorners: (on: boolean, shadow?: boolean) => ipcRenderer.send(IPC.setWindowCorners, on, shadow === true),
+    setWindowCorner: (radius: number | null) => ipcRenderer.send(IPC.setWindowCorner, radius),
     daemon: {
       status: (): Promise<DaemonStatus> => ipcRenderer.invoke(IPC.daemonStatus),
       enable: (username: string): Promise<DaemonEnableResult> => ipcRenderer.invoke(IPC.daemonEnable, username),

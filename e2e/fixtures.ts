@@ -25,7 +25,14 @@ const html = (body: string) => `<!doctype html><html><head><meta charset="utf-8"
 
 export async function startOrigins(): Promise<Origins> {
   let apiOrigin = "";
+  let webOrigin = "";
   const web = createServer((req, res) => {
+    // The innermost frame of api's /agent-frames.
+    if (req.url === "/agent-near") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`<input placeholder="Near field" style="margin:0">`));
+      return;
+    }
     // A do-nothing service worker, for the Web Push probe (shell.spec.ts).
     if (req.url === "/sw.js") {
       res.writeHead(200, { "content-type": "text/javascript" });
@@ -72,6 +79,31 @@ export async function startOrigins(): Promise<Origins> {
     res.writeHead(404).end();
   });
   const api = createServer((req, res) => {
+    // A run's look past the top frame (browserRuns.spec.ts), Stripe's shape:
+    // an open shadow root, a frame of the same origin, a frame from another
+    // site (localhost isn't 127.0.0.1) and, inside it, a frame of another
+    // origin of that site (the web server's port) — below the fold, as
+    // Stripe's email is.
+    if (req.url === "/agent-frames") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<style>iframe { display: block; width: 420px; height: 160px; border: 2px solid #888; padding: 3px; margin: 6px }</style>
+<h1>Frames page</h1>
+<div id="host"></div>
+<iframe srcdoc="<button onclick='this.textContent=&quot;Inner pressed&quot;'>Inner button</button>"></iframe>
+<div style="height: 400px"></div>
+<iframe src="${apiOrigin.replace("127.0.0.1", "localhost")}/agent-far"></iframe>
+<script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = '<input aria-label="Shadow field">';</script>`));
+      return;
+    }
+    if (req.url === "/agent-far") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<style>body { margin: 0 } iframe { display: block; width: 300px; height: 60px; border: 0; margin-top: 4px }</style>
+<label>Card email <input></label> <button onclick="this.textContent='Far pressed'">Far button</button>
+<iframe src="${webOrigin.replace("127.0.0.1", "localhost")}/agent-near"></iframe>`));
+      return;
+    }
     if (req.url === "/download/report.txt") {
       res.writeHead(200, { "content-type": "text/plain", "content-disposition": 'attachment; filename="report.txt"' });
       res.end("hello from the api");
@@ -188,7 +220,7 @@ export async function startOrigins(): Promise<Origins> {
     res.writeHead(200, { "content-type": "text/html" });
     res.end(html(`<p id="third">third party</p>`));
   });
-  const webOrigin = await listen(web);
+  webOrigin = await listen(web);
   apiOrigin = await listen(api);
   return {
     web: webOrigin,

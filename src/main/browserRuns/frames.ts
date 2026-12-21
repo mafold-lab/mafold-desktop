@@ -140,3 +140,106 @@ export async function scrollIn(send: Send, path: readonly FramePoint[], dx: numb
   }
   return false;
 }
+
+// What a look reads past what the top frame's script can reach: a frame from
+// another site (its own session), or a frame of another origin of the same
+// site (in its parent's process, but no `contentDocument` for the parent's
+// script) — Stripe's checkout: checkout.stripe.com from another site, and
+// js.stripe.com's card field inside it. Each is read by the same script, in a
+// world of its own made by the protocol, and placed by its `<iframe>`'s box.
+
+interface TreeNode {
+  frame?: { id?: string; securityOrigin?: string };
+  childFrames?: TreeNode[];
+}
+
+/** A frame the top frame's script can't read. `session`: whose frame tree
+ *  it is in (undefined: the top frame's); `root`: it is that session's own
+ *  frame, so its `<iframe>` is in another session. */
+export interface FarFrame {
+  session?: string;
+  frameId: string;
+  root: boolean;
+}
+
+/** Every frame of a held tab the top frame's script can't read, the top
+ *  frame's tree first, then each session's in the order they came. */
+export async function farFrames(send: Send, frames: ReadonlyMap<string, string>): Promise<FarFrame[]> {
+  const out: FarFrame[] = [];
+  for (const session of [undefined, ...frames.values()]) {
+    let tree: TreeNode | undefined;
+    try {
+      tree = ((await send("Page.getFrameTree", {}, session)) as { frameTree?: TreeNode }).frameTree;
+    } catch {
+      continue;
+    }
+    const visit = (node: TreeNode, parent: string | undefined, root: boolean): void => {
+      const id = node.frame?.id;
+      if (!id) return;
+      // A frame from another site is its own session's.
+      if (!root && frames.has(id)) return;
+      const origin = node.frame?.securityOrigin;
+      if (root ? session !== undefined : origin !== parent) out.push({ session, frameId: id, root });
+      for (const child of node.childFrames ?? []) visit(child, origin, false);
+    };
+    if (tree) visit(tree, undefined, true);
+  }
+  return out;
+}
+
+/** Where a frame's page starts, in the tab's top frame — or null if its
+ *  `<iframe>` has no box (not shown) or can't be found. */
+export async function frameOffset(send: Send, frames: ReadonlyMap<string, string>, f: FarFrame, depth = 0): Promise<{ x: number; y: number } | null> {
+  if (depth > MAX_DEPTH) return null;
+  // Its `<iframe>`: in its own session for a frame of the same site; in
+  // whichever session holds it for a frame from another site.
+  const holders = f.root ? [undefined, ...frames.values()].filter((s) => s !== f.session) : [f.session];
+  for (const holder of holders) {
+    try {
+      const { backendNodeId } = (await send("DOM.getFrameOwner", { frameId: f.frameId }, holder)) as { backendNodeId?: number };
+      if (typeof backendNodeId !== "number") continue;
+      const { model } = (await send("DOM.getBoxModel", { backendNodeId }, holder)) as BoxModel;
+      const content = model?.content;
+      if (!content || content.length < 2) return null;
+      if (holder === undefined) return { x: content[0], y: content[1] };
+      // The holder's own frame, placed the same way.
+      const own = [...frames].find(([, s]) => s === holder)?.[0];
+      const base = own ? await frameOffset(send, frames, { session: holder, frameId: own, root: true }, depth + 1) : null;
+      return base ? { x: base.x + content[0], y: base.y + content[1] } : null;
+    } catch {
+      // Not this session's: the next one.
+    }
+  }
+  return null;
+}
+
+/** A world of the scripts' own in a frame, made once and kept while the frame
+ *  keeps its document (each `Page.createIsolatedWorld` is a new world, and the
+ *  refs a look leaves are in the one it ran in). */
+export class FrameWorlds {
+  private readonly made = new Map<string, number>();
+
+  async evaluate<T>(send: Send, f: FarFrame, expression: string): Promise<T> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let contextId = this.made.get(f.frameId);
+      if (contextId === undefined) {
+        const world = (await send("Page.createIsolatedWorld", { frameId: f.frameId, worldName: WORLD_NAME }, f.session)) as { executionContextId?: number };
+        if (typeof world.executionContextId !== "number") throw new Error("no world in that frame");
+        contextId = world.executionContextId;
+        this.made.set(f.frameId, contextId);
+      }
+      let answer: { result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } } };
+      try {
+        answer = (await send("Runtime.evaluate", { expression, contextId, returnByValue: true }, f.session)) as typeof answer;
+      } catch (err) {
+        // The frame moved on to another document: its world went with it.
+        this.made.delete(f.frameId);
+        if (attempt === 1) throw err;
+        continue;
+      }
+      if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text ?? "the frame's script threw");
+      return answer.result?.value as T;
+    }
+    throw new Error("no world in that frame");
+  }
+}

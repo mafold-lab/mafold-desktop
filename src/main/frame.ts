@@ -74,6 +74,8 @@ const barDocument = (title: string) =>
 export class WindowFrame {
   private readonly root: View;
   private corner = 0;
+  /** The page's own corner for now (`setCorner`); null ⇒ the list's. */
+  private asked: number | null = null;
   private bar: WebContentsView | null = null;
   /** The bar is in the window now (not just made: out of it, it is nowhere —
    *  a hidden view could still count as somewhere to drag the window from). */
@@ -157,6 +159,14 @@ export class WindowFrame {
     this.apply();
   }
 
+  /** The page asks for a corner of its own for now (`window-corner-now`), or
+   *  null for the list's again: a window with no cut keeps the system's. */
+  setCorner(radius: number | null): void {
+    if (radius === this.asked) return;
+    this.asked = radius;
+    this.apply();
+  }
+
   /** The page draws (true) / no longer draws its lights (bridge.ts). Drawing
    *  them without having said its layout is a page that draws them at every
    *  width: no bar for it, and the window back to the width they need. */
@@ -187,7 +197,7 @@ export class WindowFrame {
     const fullscreen = win.isFullScreen();
     const b = this.root.getBounds();
     const [width, height] = b.width > 0 && b.height > 0 ? [b.width, b.height] : win.getContentSize();
-    const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut }, { width, height });
+    const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut, asked: this.asked }, { width, height });
     this.page.setBounds(plan.page);
     if (this.cut && plan.corner !== this.corner) {
       this.corner = plan.corner;

@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_LAYOUTS, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -105,6 +105,11 @@ export const readScreenPoint = (x: unknown, y: unknown): { x: number; y: number 
 
 export const readWindowLayout = (v: unknown): WindowLayout | null =>
   typeof v === "string" && (WINDOW_LAYOUTS as readonly string[]).includes(v) ? (v as WindowLayout) : null;
+
+/** A corner the page asks the window for (`window-corner-now`): whole points,
+ *  from none to the list's own; anything else is the list's again (null). */
+export const readCornerRadius = (v: unknown): number | null =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= WINDOW_CORNER ? v : null;
 
 export const isHostCommand = (v: unknown): boolean => typeof v === "string" && (HOST_COMMANDS as readonly string[]).includes(v);
 

@@ -20,7 +20,7 @@ import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readSavedCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
@@ -501,6 +501,13 @@ export function registerBridge(
       const next = { on, shadow: shadow === true };
       const was = readSavedCorners(dir);
       if (next.on !== was.on || next.shadow !== was.shadow) saveWindowCorners(dir, next);
+    });
+    // `window-corner-now`: the main window's corner for now — the page in its
+    // tabs asks for Dia's 10 (ops 12-21) and null takes it back to the list's.
+    // A conversation's own window keeps its own.
+    ipcMain.on(IPC.setWindowCorner, (e, radius) => {
+      if (windowFor(e) !== shell.window) return;
+      shell.frame?.setCorner(readCornerRadius(radius));
     });
     ipcMain.on(IPC.windowControl, (e, action) => {
       const w = windowFor(e);

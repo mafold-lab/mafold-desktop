@@ -15,11 +15,11 @@ import type { WebContents } from "electron";
 
 import { decideSiteNavigation } from "../policy";
 import type { Shell } from "../shell";
-import { KEY_CODES, LENT_TEXT, LOOK_SCRIPT, NAME_JS, PRESSABLE } from "../siteAgent";
+import { BOX_JS, KEY_CODES, LENT_TEXT, LOOK_SCRIPT, NAME_JS, PRESSABLES_JS } from "../siteAgent";
 import { showsLentMafold } from "../siteSignIn";
 import { unsealed } from "../sites";
 import type { SiteAgentKey, SiteAgentLook } from "../../shared/desktopHost.generated";
-import { framePath, scrollIn, type FramePoint, type Send } from "./frames";
+import { farFrames, frameOffset, FrameWorlds, framePath, scrollIn, type FarFrame, type FramePoint, type Send } from "./frames";
 import { CDP_ALLOWED, CDP_TYPING, LOAD_MS, MAX_ANSWER, MAX_READ, RunCallError } from "./plan";
 
 /** The scripts' world in the tab's top frame (siteAgent.ts uses 1999, siteFreeze.ts 1998). */
@@ -45,7 +45,7 @@ export const findScript = (target: string, select: boolean): string => `(() => {
     const said = ${NAME_JS};
     const pick = (all) => all.find((e) => said(e) === want) || all.find((e) => said(e).startsWith(want + " ")) || all.find((e) => said(e).includes(want));
     const shown = (e) => { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; };
-    el = pick([...refs.values()].filter((e) => e.isConnected)) || pick([...document.querySelectorAll(${JSON.stringify(PRESSABLE)})].filter(shown));
+    el = pick([...refs.values()].filter((e) => e.isConnected)) || pick(${PRESSABLES_JS}().filter(shown));
   }
   if (!el) return null;
   const pw = el.tagName === "INPUT" && el.type === "password";
@@ -53,10 +53,31 @@ export const findScript = (target: string, select: boolean): string => `(() => {
   if (${select} && !pw) {
     el.focus();
     if (typeof el.select === "function") el.select();
-    else if (el.isContentEditable) { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+    else if (el.isContentEditable) { const d = el.ownerDocument, r = d.createRange(); r.selectNodeContents(el); const s = d.defaultView.getSelection(); s.removeAllRanges(); s.addRange(r); }
   }
-  const r = el.getBoundingClientRect();
-  return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), pw };
+  const r = (${BOX_JS})(el);
+  return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h), pw };
+})()`;
+
+/** Things a look may list, the tab's frames together. */
+const MAX_ITEMS = 300;
+/** How long one frame read by the protocol may take to place or to answer:
+ *  a frame still loading may never (the scroll probe's Wikipedia, 12-20). */
+const FRAME_MS = 3_000;
+/** A ref a look gave a thing in a frame it read by the protocol: `f2.e5`. */
+const FAR_REF = /^f(\d+)\.(e\d+)$/;
+
+type Box = { x: number; y: number; w: number; h: number; pw: boolean };
+/** Where a thing's middle is in the top frame, and in a frame's own session
+ *  when it is in one. */
+type Found = { x: number; y: number; pw: boolean; in?: FramePoint };
+
+/** A look in a frame read by the protocol — unless the frame around it reads
+ *  it already (`about:srcdoc` names another origin to the protocol, 12-20). */
+const FAR_LOOK_SCRIPT = `(() => {
+  let reached = null;
+  try { reached = window.frameElement; } catch {}
+  return reached ? null : ${LOOK_SCRIPT};
 })()`;
 
 /** The pointer's events of `Input.dispatchMouseEvent` that go to the frame
@@ -75,6 +96,9 @@ export const PASSWORD_SCRIPT = `(() => {
 const READ_SCRIPT = `(() => ({ url: location.href, title: document.title, text: (document.body ? document.body.innerText : "").replace(/[ \\t]+/g, " ").replace(/\\n\\s*\\n+/g, "\\n").slice(0, ${MAX_READ}) }))()`;
 
 const hasText = (text: string): string => `(() => !!document.body && document.body.innerText.includes(${JSON.stringify(text)}))()`;
+
+/** `p`, or null once `ms` went by or it failed. */
+const within = <T>(ms: number, p: Promise<T>): Promise<T | null> => Promise.race([p.catch(() => null), sleep(ms).then(() => null)]);
 
 const inWorld = async <T>(c: WebContents, code: string): Promise<T> => (await unsealed(c).executeJavaScriptInIsolatedWorld(WORLD, [{ code }])) as T;
 
@@ -97,6 +121,9 @@ async function inPassword(c: WebContents): Promise<boolean> {
 export class PageApi {
   /** Tabs whose last press went into a frame from another site: its session. */
   private readonly pressedFar = new WeakMap<WebContents, string>();
+  /** Each tab's frames read by the protocol, as its last look numbered them. */
+  private readonly looked = new WeakMap<WebContents, FarFrame[]>();
+  private readonly worlds = new WeakMap<WebContents, FrameWorlds>();
 
   constructor(
     private readonly shell: Shell,
@@ -141,10 +168,46 @@ export class PageApi {
     return { url: c.getURL(), title: c.getTitle() };
   }
 
+  /** The frames of a held tab its top frame's script can't read (frames.ts),
+   *  none when the debugger isn't ours. */
+  private async farFrames(c: WebContents): Promise<FarFrame[]> {
+    if (!c.debugger.isAttached()) return [];
+    return (await within(FRAME_MS, farFrames(this.send(c), this.frames(c)))) ?? [];
+  }
+
+  private inFrame<T>(c: WebContents, f: FarFrame, code: string): Promise<T> {
+    let w = this.worlds.get(c);
+    if (!w) this.worlds.set(c, (w = new FrameWorlds()));
+    return w.evaluate<T>(this.send(c), f, code);
+  }
+
+  /** What the tab shows that can be acted on: the top frame's, then each
+   *  frame's it can't read itself (Stripe's card field, 12-20), placed where
+   *  the frame is and named `f<frame>.<ref>`. A frame not shown, or that
+   *  doesn't answer, is left out. */
   async look(c: WebContents): Promise<SiteAgentLook> {
     if (showsLentMafold(this.shell, c)) return { url: c.getURL(), title: c.getTitle(), w: 0, h: 0, items: [], text: LENT_TEXT };
     const seen = await inWorld<SiteAgentLook | null>(c, LOOK_SCRIPT);
     if (!seen || typeof seen !== "object") throw new RunCallError("failed", "the page didn't answer");
+    const kept: FarFrame[] = [];
+    this.looked.set(c, kept);
+    for (const f of await this.farFrames(c)) {
+      if (seen.items.length >= MAX_ITEMS) break;
+      const at = await within(FRAME_MS, frameOffset(this.send(c), this.frames(c), f));
+      if (!at) continue;
+      const inner = await within(FRAME_MS, this.inFrame<SiteAgentLook | null>(c, f, FAR_LOOK_SCRIPT));
+      if (!inner) continue;
+      kept.push(f);
+      for (const item of inner.items) {
+        const x = Math.round(item.x + at.x);
+        const y = Math.round(item.y + at.y);
+        const placed = { ...item, ref: `f${kept.length}.${item.ref}`, x, y };
+        if (y + item.h < 0 || y > seen.h) placed.off = true;
+        else delete placed.off;
+        seen.items.push(placed);
+        if (seen.items.length >= MAX_ITEMS) break;
+      }
+    }
     return seen;
   }
 
@@ -153,15 +216,54 @@ export class PageApi {
     return inWorld(c, READ_SCRIPT);
   }
 
-  /** Where the thing's middle is now, and whether it is a password field. */
-  private async find(c: WebContents, target: string, select: boolean): Promise<{ x: number; y: number; pw: boolean }> {
-    const box = await inWorld<{ x: number; y: number; w: number; h: number; pw: boolean } | null>(c, findScript(target, select));
-    if (!box) throw new RunCallError("missing", `nothing in the page is called "${target}"`);
-    return { x: Math.round(box.x + box.w / 2), y: Math.round(box.y + box.h / 2), pw: box.pw };
+  /** Where the thing's middle is now, in the tab's top frame, and whether it
+   *  is a password field: a ref from the last look, or the words on it — in
+   *  the top frame's reach first, then in each frame read by the protocol. */
+  private async find(c: WebContents, target: string, select: boolean): Promise<Found> {
+    const far = FAR_REF.exec(target);
+    if (far) {
+      const f = this.looked.get(c)?.[Number(far[1]) - 1];
+      const found = f ? await this.findIn(c, f, far[2], select) : null;
+      if (found) return found;
+    } else {
+      const box = await inWorld<Box | null>(c, findScript(target, select));
+      if (box) return { x: Math.round(box.x + box.w / 2), y: Math.round(box.y + box.h / 2), pw: box.pw };
+      if (!/^e\d+$/.test(target)) {
+        for (const f of await this.farFrames(c)) {
+          const found = await this.findIn(c, f, target, select);
+          if (found) return found;
+        }
+      }
+    }
+    throw new RunCallError("missing", `nothing in the page is called "${target}"`);
   }
 
-  private async press(c: WebContents, x: number, y: number): Promise<void> {
-    const at = await this.frameAt(c, x, y);
+  /** `findScript` in a frame read by the protocol: its middle in the top
+   *  frame, and — for a frame with a session of its own, or inside one — in
+   *  that session's frame, where the press goes straight in: the thing may be
+   *  out of the top frame's view (Stripe's email, below the fold, 12-20), and
+   *  scrolling it into view doesn't reach past a frame from another site in
+   *  a tab held out of sight. */
+  private async findIn(c: WebContents, f: FarFrame, target: string, select: boolean): Promise<Found | null> {
+    const box = await within(FRAME_MS, this.inFrame<Box | null>(c, f, findScript(target, select)));
+    if (!box) return null;
+    const send = this.send(c);
+    const at = await within(FRAME_MS, frameOffset(send, this.frames(c), f));
+    if (!at) return null;
+    const mx = box.x + box.w / 2;
+    const my = box.y + box.h / 2;
+    const found: Found = { x: Math.round(mx + at.x), y: Math.round(my + at.y), pw: box.pw };
+    if (f.session === undefined) return found;
+    if (f.root) return { ...found, in: { session: f.session, x: Math.round(mx), y: Math.round(my) } };
+    const own = [...this.frames(c)].find(([, s]) => s === f.session)?.[0];
+    const base = own ? await within(FRAME_MS, frameOffset(send, this.frames(c), { session: f.session, frameId: own, root: true })) : null;
+    return base ? { ...found, in: { session: f.session, x: Math.round(mx + at.x - base.x), y: Math.round(my + at.y - base.y) } } : found;
+  }
+
+  /** A press at a point of the top frame — or straight into a frame's
+   *  session at its own point (`find`'s `in`). */
+  private async press(c: WebContents, x: number, y: number, into?: FramePoint): Promise<void> {
+    const at = into ?? (await this.frameAt(c, x, y));
     this.pressed(c, at);
     if (at.session) {
       for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
@@ -183,7 +285,7 @@ export class PageApi {
   async click(c: WebContents, target: string): Promise<void> {
     this.lent(c);
     const at = await this.find(c, target, false);
-    await this.press(c, at.x, at.y);
+    await this.press(c, at.x, at.y, at.in);
   }
 
   /** Press a field, and write `text` over what is in it. Never a password
@@ -192,7 +294,7 @@ export class PageApi {
     this.lent(c);
     const at = await this.find(c, target, false);
     if (at.pw) throw new RunCallError("password", "that's a password field");
-    await this.press(c, at.x, at.y);
+    await this.press(c, at.x, at.y, at.in);
     await this.find(c, target, true);
     if (await inPassword(c)) throw new RunCallError("password", "the keyboard is in a password field");
     if (text) await this.insert(c, text);
@@ -207,10 +309,8 @@ export class PageApi {
 
   /** Text where the keyboard is. Electron's own `insertText` never settles
    *  once a press put the keyboard in a frame from another site (the e2e,
-   *  12-20), so there it goes through the protocol, to that frame's own
-   *  session — sent to the tab's top target, it typed nothing once the run
-   *  had used other tabs (Stripe's email, cicd 12-20), and in the top frame
-   *  nothing on some sites (httpbin's form). */
+   *  12-20), so there it goes through the protocol — which, in the top frame,
+   *  types nothing on some sites (httpbin's form on cicd, 12-20). */
   private async insert(c: WebContents, text: string): Promise<void> {
     const far = this.pressedFar.get(c);
     if (far && c.debugger.isAttached()) await c.debugger.sendCommand("Input.insertText", { text }, far);

@@ -17,6 +17,7 @@ import { arrangedBounds, capsFor, framePlan, NATIVE_TRAFFIC_POSITION, TITLE_BAR,
 import { notifySettingsUrl, parsePermission } from "../src/main/notifyPermission";
 import { APP_ID } from "../src/main/config";
 import { WINDOW_CORNER } from "../src/shared/desktopHost.generated";
+import { readCornerRadius } from "../src/main/validate";
 
 describe("notification permission", () => {
   it("reads back only what it wrote; anything else is unknown", () => {
@@ -367,6 +368,14 @@ describe("window chrome (macOS)", () => {
     ] as const) {
       expect(framePlan(at, size).corner, JSON.stringify(at)).toBe(0);
     }
+  });
+  it("takes the corner the page asks for over the list's, only where it cuts one (the tabs' 10, ops 12-21)", () => {
+    const size = { width: 1440, height: 900 };
+    expect(framePlan({ layout: "wide", fullscreen: false, corners: true, asked: 10 }, size).corner).toBe(10);
+    expect(framePlan({ layout: "wide", fullscreen: false, corners: true, asked: null }, size).corner).toBe(WINDOW_CORNER);
+    expect(framePlan({ layout: "wide", fullscreen: false, corners: false, asked: 10 }, size).corner).toBe(0);
+    expect(framePlan({ layout: "wide", fullscreen: true, corners: true, asked: 10 }, size).corner).toBe(0);
+    expect([10, 0, WINDOW_CORNER, 10.5, -1, WINDOW_CORNER + 1, "10", null].map(readCornerRadius)).toEqual([10, 0, WINDOW_CORNER, null, null, null, null, null]);
   });
   it("arranges the window inside the display's work area", () => {
     const area = { x: 0, y: 25, width: 1513, height: 957 };

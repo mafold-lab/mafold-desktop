@@ -267,6 +267,63 @@ test("a field is called what its label says: wrapped in one, pointed at by one, 
   await expect.poll(() => inTab("JSON.stringify(window.__sent || null)")).toBe(JSON.stringify({ custname: "Ops", custtel: "555", custemail: "ops@example.com", size: "Small", crust: "thick", coupon: "FREE" }));
 });
 
+test("a look reaches into open shadow roots and every frame, and its refs and words act there — in a tab held out of sight", async () => {
+  await open();
+  // Every frame's navigation, for the dump below (12-20: GitHub's Linux runner only).
+  await l.app.evaluate(({ app }) => {
+    const g = globalThis as unknown as { __nav: string[] };
+    g.__nav = [];
+    const t0 = Date.now();
+    app.on("web-contents-created", (_e, wc) => {
+      const say = (s: string) => g.__nav.push(`+${Date.now() - t0}ms wc${wc.id} ${s}`);
+      wc.on("did-start-navigation", (d) => say(`start ${d.isMainFrame ? "main" : "sub"} ${d.url}`));
+      wc.on("did-frame-navigate", (_x, url, code, _t, main) => say(`navigated ${main ? "main" : "sub"} ${url} ${code}`));
+      wc.on("did-fail-provisional-load", (_x, code, desc, url, main) => say(`FAIL provisional ${main ? "main" : "sub"} ${url} ${code} ${desc}`));
+      wc.on("did-fail-load", (_x, code, desc, url, main) => say(`FAIL ${main ? "main" : "sub"} ${url} ${code} ${desc}`));
+      wc.on("did-frame-finish-load", (_x, main) => say(`finished ${main ? "main" : "sub"}`));
+      wc.on("did-finish-load", () => say("load event"));
+    });
+  });
+  const c = await knock();
+  const run = await start(
+    c,
+    `console.log("opening");
+     const tab = await browser.open(${JSON.stringify(origins.api + "/agent-frames")});
+     console.log("opened");
+     let seen;
+     for (let i = 0; i < 40; i++) { const t = Date.now(); seen = await tab.look(); console.log("look " + i + " " + (Date.now() - t) + "ms: " + seen.items.map((x) => x.ref + " " + x.name).join(", ")); if (seen.items.some((x) => x.name === "Near field")) break; await sleep(250); }
+     const names = seen.items.map((x) => x.ref + " " + x.role + " " + x.name);
+     await tab.fill("Shadow field", "s1"); console.log("filled shadow");
+     await tab.click("Inner button"); console.log("clicked inner");
+     await tab.fill("Card email", "ops@example.com"); console.log("filled card");
+     await tab.fill("Near field", "n1"); console.log("filled near");
+     await tab.click(seen.items.find((x) => x.name === "Far button").ref); console.log("clicked far");
+     const after = (await tab.look()).items.map((x) => x.name);
+     const far = seen.items.find((x) => x.name === "Card email");
+     return { names, after, far };`,
+  );
+  // Where it stood if it never ends (12-20: hung on GitHub's runner, never on cicd).
+  const d = await done(c, run).catch(async (e) => {
+    const frames = await l.app.evaluate(({ webContents }) => {
+      const g = webContents.getAllWebContents().filter((w) => w.getType() === "webview").sort((a, b) => b.id - a.id)[0];
+      return g ? g.mainFrame.framesInSubtree.map((f) => `${f.url} ${f.origin} pid=${f.osProcessId} ${f.detached ? "detached" : ""}`) : [];
+    });
+    const nav = await l.app.evaluate(() => (globalThis as unknown as { __nav: string[] }).__nav);
+    console.log("frames nav:\n" + nav.join("\n"));
+    console.log("frames run log:\n" + c.lines.filter((x) => x.ev === "log" && x.run === run).map((x) => x.text).join("\n") + "\nframes:\n" + frames.join("\n"));
+    throw e;
+  });
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  const v = d.value as { names: string[]; after: string[]; far: { x: number; y: number; off?: boolean } };
+  expect(v.names).toEqual(["e1 text Shadow field", "e2 button Inner button", "f1.e1 text Card email", "f1.e2 button Far button", "f2.e1 text Near field"]);
+  expect(v.after).toEqual(["Shadow field = s1", "Inner pressed", "Card email = ops@example.com", "Far pressed", "Near field = n1"]);
+  // Placed where the frame is: below the fold (the tab is 600 px tall),
+  // inside the second frame's border and padding.
+  expect(v.far).toMatchObject({ off: true });
+  expect(v.far.x).toBeGreaterThan(8);
+  expect(v.far.y).toBeGreaterThan(600);
+});
+
 test("a tab the page doesn't draw is still pressed and typed in; its picture, if none, says why", async () => {
   await open();
   // How the Desk hides the tabs not shown: not drawn at all.

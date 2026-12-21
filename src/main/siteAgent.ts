@@ -78,18 +78,60 @@ export const NAME_JS = `((e) => {
   return said || "";
 })`;
 
-/** What can be acted on, read in the site's own document. Refs stay in the
- *  world's `__mfRefs` for `locate`. A password field says it is one, never
- *  what is in it. */
+/** Everything a person can press or type in, as a function, as source: in
+ *  the document, in each open shadow root (Reddit's search box, 12-20), and in
+ *  each frame of the same origin, in order. A frame of another origin is
+ *  pageApi.ts's to reach (the protocol), and a closed shadow root nobody's. */
+export const PRESSABLES_JS = `(() => {
+  const sel = ${JSON.stringify(PRESSABLE)}, out = [];
+  const walk = (root) => {
+    const w = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    for (let e = w.nextNode(); e && out.length < 5000; e = w.nextNode()) {
+      if (e.matches(sel)) out.push(e);
+      if (e.shadowRoot) walk(e.shadowRoot);
+      if (e.tagName === "IFRAME" || e.tagName === "FRAME") {
+        let d = null;
+        try { d = e.contentDocument; } catch {}
+        if (d && d.documentElement) walk(d.documentElement);
+      }
+    }
+  };
+  if (document.documentElement) walk(document.documentElement);
+  return out;
+})`;
+
+/** Where a thing is in this frame's viewport, as a function, as source: in a
+ *  frame of the same origin, plus where that frame's page is. */
+export const BOX_JS = `((e) => {
+  const r = e.getBoundingClientRect();
+  let x = r.left, y = r.top;
+  for (let v = e.ownerDocument.defaultView, i = 0; v && v !== window && i < 16; i++) {
+    let f = null;
+    try { f = v.frameElement; } catch {}
+    if (!f) break;
+    const b = f.getBoundingClientRect(), s = f.ownerDocument.defaultView.getComputedStyle(f);
+    x += b.left + f.clientLeft + (parseFloat(s.paddingLeft) || 0);
+    y += b.top + f.clientTop + (parseFloat(s.paddingTop) || 0);
+    v = f.ownerDocument.defaultView;
+  }
+  return { x, y, w: r.width, h: r.height };
+})`;
+
+/** What can be acted on, read in the site's own document — its open shadow
+ *  roots and its frames of the same origin too (`PRESSABLES_JS`). Refs stay in
+ *  the world's `__mfRefs` for `locate`. A password field says it is one,
+ *  never what is in it. */
 export const LOOK_SCRIPT = `(() => {
-  const SEL = ${JSON.stringify(PRESSABLE)};
   const vw = innerWidth, vh = innerHeight, refs = new Map(), items = [];
   const clean = (s) => String(s || "").replace(/\\s+/g, " ").trim().slice(0, 80);
-  const name = ${NAME_JS};
-  for (const el of document.querySelectorAll(SEL)) {
-    const r = el.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1 || r.bottom < -vh || r.top > vh * 3 || r.right < 0 || r.left > vw) continue;
-    const cs = getComputedStyle(el);
+  const name = ${NAME_JS}, box = ${BOX_JS};
+  for (const el of ${PRESSABLES_JS}()) {
+    const own = el.ownerDocument.defaultView, mine = el.getBoundingClientRect();
+    // Near enough to its own frame's view to matter; then where it is in this one.
+    if (mine.width < 1 || mine.height < 1 || mine.bottom < -own.innerHeight || mine.top > own.innerHeight * 3 || mine.right < 0 || mine.left > own.innerWidth) continue;
+    const b = box(el), r = { left: b.x, top: b.y, width: b.w, height: b.h, right: b.x + b.w, bottom: b.y + b.h };
+    if (r.bottom < -vh || r.top > vh * 3 || r.right < 0 || r.left > vw) continue;
+    const cs = own.getComputedStyle(el);
     if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0) continue;
     const tag = el.tagName;
     const pw = tag === "INPUT" && el.type === "password";
@@ -122,8 +164,8 @@ export const locateScript = (ref: string): string => `(() => {
   }
   if (!el) return null;
   el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-  const r = el.getBoundingClientRect();
-  return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  const r = (${BOX_JS})(el);
+  return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) };
 })()`;
 
 /** Whether the keyboard is in a password field of this frame. */

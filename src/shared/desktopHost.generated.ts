@@ -99,6 +99,11 @@ export const HOST_CAPS = [
   // shell keeps it for its next launch: a window is made see-through or not,
   // once.
   "window-corners",
+  // `window-corner-now` (macOS) — `setWindowCorner`: the main window's corner
+  // for now, in a window cut under `window-corners` — a radius up to its
+  // `WINDOW_CORNER` (the window in its tabs asks for Dia's 10), or null for that
+  // again. A window with no cut keeps the system's.
+  "window-corner-now",
   // `site-tabs` — a link opens as a tab on the app page: the page draws the
   // tab and a `<webview>` in `SITE_PARTITION` (the shell refuses any other),
   // and listens to `on("open-link")`, which is what makes links come to it:
@@ -1437,6 +1442,9 @@ export interface MafoldHost {
    *  Says it on every load; the window changes at the shell's next launch.
    *  `shadow`: an older shell ignores it and only cuts. */
   setWindowCorners?(on: boolean, shadow?: boolean): void;
+  /** `window-corner-now` only — check the cap; an older shell has no such
+   *  method. Null ⇒ the window's own corner again. */
+  setWindowCorner?(radius: number | null): void;
   /** `site-tabs` only — check the cap; an older shell has no such method.
    *  Everything sites stored here, and what they were allowed. */
   clearSiteData?(): Promise<boolean>;
@@ -1688,6 +1696,7 @@ export const IPC = {
   windowControl: "mafold-host:window-control",
   setWindowLayout: "mafold-host:set-window-layout",
   setWindowCorners: "mafold-host:set-window-corners",
+  setWindowCorner: "mafold-host:set-window-corner",
   updateState: "mafold-host:update-state",
   updateInstall: "mafold-host:update-install",
   updateCheck: "mafold-host:update-check",

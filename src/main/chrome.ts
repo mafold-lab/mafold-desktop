@@ -40,7 +40,7 @@ export const TITLE_BAR = { height: 32, lights: { x: 8, y: 8 } } as const;
  *  its native frame), and so are the share extension and bringing in the
  *  logins of the Mac's Chrome and Safari (browserProfiles/: the Keychain, and
  *  where those browsers keep their files there). */
-const MAC_ONLY: readonly HostCap[] = ["window-controls", "window-arrange", "window-titlebar", "window-corners", "share-inbox", "browser-profiles", "site-profiles"];
+const MAC_ONLY: readonly HostCap[] = ["window-controls", "window-arrange", "window-titlebar", "window-corners", "window-corner-now", "share-inbox", "browser-profiles", "site-profiles"];
 export const capsFor = (os: Os): HostCap[] => HOST_CAPS.filter((c) => !MAC_ONLY.includes(c) || os === "macos");
 
 export interface Point {
@@ -53,15 +53,20 @@ export interface Point {
  *  are drawn. The bar shows in the phone layout out of full screen (full screen
  *  has a bar of its own, on hover). Corners follow the chat list (`corners`:
  *  windowCorners.ts), so only in the wide layout: 0 leaves the system's, which
- *  mask a see-through window as they do any other, and full screen has none. */
-export function framePlan(at: { layout: "phone" | "wide"; fullscreen: boolean; corners?: boolean }, size: { width: number; height: number }): { bar: boolean; page: Rect; lights: Point; corner: number } {
+ *  mask a see-through window as they do any other, and full screen has none.
+ *  `asked`: the corner the page asks for now (`window-corner-now`: the window
+ *  in its tabs is Dia's 10, ops 12-21), over the list's, where there is one. */
+export function framePlan(
+  at: { layout: "phone" | "wide"; fullscreen: boolean; corners?: boolean; asked?: number | null },
+  size: { width: number; height: number },
+): { bar: boolean; page: Rect; lights: Point; corner: number } {
   const bar = at.layout === "phone" && !at.fullscreen;
   const top = bar ? TITLE_BAR.height : 0;
   return {
     bar,
     page: { x: 0, y: top, width: size.width, height: Math.max(0, size.height - top) },
     lights: bar ? { ...TITLE_BAR.lights } : { ...NATIVE_TRAFFIC_POSITION },
-    corner: at.corners && at.layout === "wide" && !at.fullscreen ? WINDOW_CORNER : 0,
+    corner: at.corners && at.layout === "wide" && !at.fullscreen ? (at.asked ?? WINDOW_CORNER) : 0,
   };
 }
 
