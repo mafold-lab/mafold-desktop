@@ -49,7 +49,7 @@ export function lentTo(ses: Session): SiteSignIn["lend"] | undefined {
 }
 
 /** Is this site tab showing a mafold.com page signed in with what was lent?
- *  An agent using the tab stops there (siteAgent.ts): it would be the person. */
+ *  A browser run stops there (browserRuns/pageApi.ts): it would be the person. */
 export function showsLentMafold(shell: Shell, contents: WebContents): boolean {
   if (!lentTo(contents.session)) return false;
   return contents.mainFrame.framesInSubtree.some((f) => originOf(f.url) === shell.cfg.webOrigin);

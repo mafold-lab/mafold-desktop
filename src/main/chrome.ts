@@ -17,7 +17,7 @@
 // page says which layout it is in (`window-titlebar`): its breakpoint is in
 // CSS px, which page zoom moves away from the window's width.
 
-import { HOST_CAPS, WINDOW_CORNER, type HostCap } from "../shared/desktopHost.generated";
+import { HOST_CAPS, WINDOW_CORNER, type HostCap, type WindowCorners } from "../shared/desktopHost.generated";
 
 export type Os = "macos" | "windows" | "linux";
 
@@ -54,12 +54,13 @@ export interface Point {
  *  has a bar of its own, on hover). Corners follow the chat list (`corners`:
  *  windowCorners.ts), so only in the wide layout: 0 leaves the system's, which
  *  mask a see-through window as they do any other, and full screen has none.
- *  `asked`: the corner the page asks for now (`window-corner-now`: the window
- *  in its tabs is Dia's 10, ops 12-21), over the list's, where there is one. */
+ *  `asked`: the corners the page asks for now (`window-corner-now`: the window
+ *  in its tabs is the list's on the left and Dia's 10 on the right, ops 12-21),
+ *  over the list's, where there is one. */
 export function framePlan(
-  at: { layout: "phone" | "wide"; fullscreen: boolean; corners?: boolean; asked?: number | null },
+  at: { layout: "phone" | "wide"; fullscreen: boolean; corners?: boolean; asked?: number | WindowCorners | null },
   size: { width: number; height: number },
-): { bar: boolean; page: Rect; lights: Point; corner: number } {
+): { bar: boolean; page: Rect; lights: Point; corner: number | WindowCorners } {
   const bar = at.layout === "phone" && !at.fullscreen;
   const top = bar ? TITLE_BAR.height : 0;
   return {

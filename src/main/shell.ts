@@ -14,7 +14,6 @@ import type { DeskWindow } from "./deskWindow";
 import type { OpenApps } from "./openApp";
 import { openSavedFile } from "./openFile";
 import type { Os } from "./chrome";
-import type { SiteAgents } from "./siteAgent";
 import type { SavedFiles } from "./savedFiles";
 import type { ShellConfig } from "./config";
 import type { Strings } from "./i18n";
@@ -40,8 +39,6 @@ export class Shell {
   desk: DeskWindow | null = null;
   /** Where a tab held out of its window is drawn (deskDrag.ts). */
   deskDrag: DeskDragLayer | null = null;
-  /** The tabs the person let an agent use (siteAgent.ts). */
-  siteAgents: SiteAgents | null = null;
   /** Agents' browser programs and their tabs (browserRuns/). */
   browserRuns: BrowserRuns | null = null;
   /** Sites on tabs asking to open another program (openApp.ts). */

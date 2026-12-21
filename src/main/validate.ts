@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, SITE_AGENT_KEYS, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteAgentAct, type SiteAgentKey, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type WindowCorners, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,7 +67,7 @@ export const readPageRect = (v: unknown): PageRect | null => {
 };
 
 export const readEventName = (v: unknown): HostEventName | null =>
-  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "site-agent" || v === "browser-runs" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" ? v : null;
+  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "browser-runs" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" ? v : null;
 
 /** `openDesk`: the page's `DeskOpen`, as JSON — passed on as it came, once it
  *  is the shape and size of one. What the file tab holds is the Desk's page's
@@ -107,9 +107,16 @@ export const readWindowLayout = (v: unknown): WindowLayout | null =>
   typeof v === "string" && (WINDOW_LAYOUTS as readonly string[]).includes(v) ? (v as WindowLayout) : null;
 
 /** A corner the page asks the window for (`window-corner-now`): whole points,
- *  from none to the list's own; anything else is the list's again (null). */
-export const readCornerRadius = (v: unknown): number | null =>
-  typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= WINDOW_CORNER ? v : null;
+ *  from none to the list's own, one for all four or each its own (four the same
+ *  are one); anything else is the list's again (null). */
+export const readCornerRadius = (v: unknown): number | WindowCorners | null => {
+  const ok = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= WINDOW_CORNER;
+  if (ok(v)) return v;
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  const { tl, tr, br, bl } = v as Record<string, unknown>;
+  if (!ok(tl) || !ok(tr) || !ok(br) || !ok(bl)) return null;
+  return tl === tr && tr === br && br === bl ? tl : { tl, tr, br, bl };
+};
 
 export const isHostCommand = (v: unknown): boolean => typeof v === "string" && (HOST_COMMANDS as readonly string[]).includes(v);
 
@@ -128,10 +135,10 @@ export function readLocale(lang: unknown, strings: unknown): { lang: string; str
   return { lang, strings: obj(strings) ?? {} };
 }
 
-// ── site-agent ──────────────────────────────────────────────────────────────
+// ── browser runs ────────────────────────────────────────────────────────────
 
 /** A `<webview>`'s contents id. Which contents it is, and whether it is a site
- *  on the page, is the shell's to check (siteAgent.ts). */
+ *  on the page, is the shell's to check (sites.ts pageSite). */
 export const readTabId = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
 
 /** `freezeSite(tab, frozen)`: a tab id and a yes or no, nothing else. */
@@ -152,43 +159,6 @@ export const readRunId = (v: unknown): string | null => (typeof v === "string" &
 
 /** Who has a run's tabs (`browser-runs`). */
 export const readRunControl = (v: unknown): "you" | "agent" | null => (v === "you" || v === "agent" ? v : null);
-
-/** A ref from a look (`e12`), or the words on a thing: one line, clipped. */
-export const readAgentRef = (v: unknown): string | null => {
-  const s = clip(v, 120).replace(/\s+/g, " ").trim();
-  return s ? s : null;
-};
-
-/** The most a page may type in one act. */
-export const MAX_AGENT_TEXT = 2000;
-const MAX_POINT = 100_000;
-
-export function readSiteAct(v: unknown): SiteAgentAct | null {
-  const o = obj(v);
-  if (!o) return null;
-  const keys = Object.keys(o);
-  if (keys.length !== 1) return null;
-  if ("click" in o) {
-    const p = obj(o.click);
-    const x = p?.x, y = p?.y;
-    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-    if (x < 0 || y < 0 || x > MAX_POINT || y > MAX_POINT) return null;
-    return { click: { x: Math.round(x), y: Math.round(y) } };
-  }
-  if ("type" in o) return typeof o.type === "string" && o.type.length > 0 && o.type.length <= MAX_AGENT_TEXT ? { type: o.type } : null;
-  if ("key" in o) return typeof o.key === "string" && (SITE_AGENT_KEYS as readonly string[]).includes(o.key) ? { key: o.key as SiteAgentKey } : null;
-  if ("scroll" in o) return typeof o.scroll === "number" && Number.isFinite(o.scroll) ? { scroll: Math.max(-5000, Math.min(5000, Math.round(o.scroll))) } : null;
-  if ("goto" in o) {
-    if (typeof o.goto !== "string" || o.goto.length > 2048) return null;
-    try {
-      const u = new URL(o.goto);
-      return u.protocol === "https:" || u.protocol === "http:" ? { goto: u.toString() } : null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
 
 // ── browser-profiles ────────────────────────────────────────────────────────
 

@@ -137,7 +137,7 @@ export async function startOrigins(): Promise<Origins> {
 <script>addEventListener("message", (e) => { window.__said = e.data; });</script>`));
       return;
     }
-    // A site an agent uses (siteAgent.spec.ts): something to press, a field,
+    // A site an agent uses (browserRuns.spec.ts): something to press, a field,
     // a password field, and more page than fits.
     if (req.url === "/agent-site") {
       res.writeHead(200, { "content-type": "text/html" });

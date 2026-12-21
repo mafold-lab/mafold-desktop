@@ -37,7 +37,7 @@ import { framePlan, TITLE_BAR, type Point } from "./chrome";
 import { log } from "./log";
 import type { WindowCut } from "./windowCorners";
 import { MAC_MIN_SIZE, MIN_SIZE } from "./windowState";
-import type { WindowLayout } from "../shared/desktopHost.generated";
+import type { WindowCorners, WindowLayout } from "../shared/desktopHost.generated";
 
 /** The system's own title bar on macOS 26, as the window shots measured it
  *  (#1326): the bar, the line under it, the title. */
@@ -71,11 +71,16 @@ const barDocument = (title: string) =>
       `</style></head><body></body></html>`,
   );
 
+const sameCorners = (a: number | WindowCorners | null, b: number | WindowCorners | null) =>
+  typeof a === "object" && a && typeof b === "object" && b ? a.tl === b.tl && a.tr === b.tr && a.br === b.br && a.bl === b.bl : a === b;
+
 export class WindowFrame {
   private readonly root: View;
-  private corner = 0;
-  /** The page's own corner for now (`setCorner`); null ⇒ the list's. */
-  private asked: number | null = null;
+  private corner: number | WindowCorners = 0;
+  /** The size corners of their own were cut at; null for one corner. */
+  private cutSize: string | null = null;
+  /** The page's own corners for now (`setCorner`); null ⇒ the list's. */
+  private asked: number | WindowCorners | null = null;
   private bar: WebContentsView | null = null;
   /** The bar is in the window now (not just made: out of it, it is nowhere —
    *  a hidden view could still count as somewhere to drag the window from). */
@@ -124,8 +129,9 @@ export class WindowFrame {
     return this.page.getBounds();
   }
 
-  /** How round the window's corners are cut now; 0 is the system's. */
-  get corners(): number {
+  /** How round the window's corners are cut now, one for all or each its
+   *  own; 0 is the system's. */
+  get corners(): number | WindowCorners {
     return this.corner;
   }
 
@@ -159,10 +165,10 @@ export class WindowFrame {
     this.apply();
   }
 
-  /** The page asks for a corner of its own for now (`window-corner-now`), or
+  /** The page asks for corners of its own for now (`window-corner-now`), or
    *  null for the list's again: a window with no cut keeps the system's. */
-  setCorner(radius: number | null): void {
-    if (radius === this.asked) return;
+  setCorner(radius: number | WindowCorners | null): void {
+    if (sameCorners(radius, this.asked)) return;
     this.asked = radius;
     this.apply();
   }
@@ -199,8 +205,12 @@ export class WindowFrame {
     const [width, height] = b.width > 0 && b.height > 0 ? [b.width, b.height] : win.getContentSize();
     const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut, asked: this.asked }, { width, height });
     this.page.setBounds(plan.page);
-    if (this.cut && plan.corner !== this.corner) {
+    // Corners of their own are a shape at the window's size (windowCut.m
+    // `shapeEach`): told again whenever the size changes.
+    const sized = typeof plan.corner === "object" ? `${width}x${height}` : null;
+    if (this.cut && (!sameCorners(plan.corner, this.corner) || sized !== this.cutSize)) {
       this.corner = plan.corner;
+      this.cutSize = sized;
       this.cut(win, plan.corner);
       // The system's shadow is the window's shape, read once until it's told.
       win.invalidateShadow();

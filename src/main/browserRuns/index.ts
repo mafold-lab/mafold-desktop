@@ -5,7 +5,7 @@
 //
 // An agent on this computer hands over its whole program once (door.ts) and
 // gets back what it returned, what it logged and the pictures it took: one
-// trip, where `mafold/browse` makes one a step. The program runs in a page of
+// trip for the whole job, not one a step. The program runs in a page of
 // its own (runner.ts) and works in tabs it opens: the page opens each in the
 // background with the agent's face (tabs.ts), and the shell acts in them
 // (pageApi.ts).

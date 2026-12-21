@@ -27,8 +27,8 @@ import type { Shell } from "./shell";
 import { pageSite, unsealed } from "./sites";
 
 /** The scripts' world in the site's top frame: the site's own scripts can't
- *  see what was paused, or replace what pausing calls. (siteAgent.ts uses
- *  1999.) Frames below it are reached in the site's own world (`WebFrameMain`
+ *  see what was paused, or replace what pausing calls. (browserRuns uses
+ *  1997.) Frames below it are reached in the site's own world (`WebFrameMain`
  *  offers no other): there a site could only keep itself playing, muted. */
 const WORLD = 1998;
 /** How long one frame may take to answer: a hung renderer doesn't hold the

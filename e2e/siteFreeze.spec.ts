@@ -2,7 +2,7 @@
 // in the real shell: the page asks for each site on its minimized page of tabs
 // (mafold-web), the site's timers stop and what it plays is paused and muted,
 // and it all comes back when the page does. The fixture page plays the page,
-// as in siteAgent.spec.ts. Timing is generous: nothing here needs a tick to
+// as in browserRuns.spec.ts. Timing is generous: nothing here needs a tick to
 // land on time, only a long silence while still and many ticks after.
 
 import { readFileSync } from "node:fs";

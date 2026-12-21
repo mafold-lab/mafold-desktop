@@ -1,7 +1,7 @@
-// What a program does in one of its tabs (cap `browser-runs`): siteAgent.ts's
+// What a program does in one of its tabs (cap `browser-runs`): pageScripts.ts's
 // look and real input, and the DevTools protocol's fixed list (plan.ts
 // `CDP_ALLOWED`), through the tab's unsealed methods — the page's own tag
-// can do none of it (sites.ts). The rules are siteAgent.ts's too: never a
+// can do none of it (sites.ts). The rules are pageScripts.ts's too: never a
 // password field, never a mafold.com page signed in as the person, and an
 // address only where a tab may go. One difference: the tab is in the
 // background, so nothing here takes the keyboard from the person's own tab
@@ -15,14 +15,14 @@ import type { WebContents } from "electron";
 
 import { decideSiteNavigation } from "../policy";
 import type { Shell } from "../shell";
-import { BOX_JS, KEY_CODES, LENT_TEXT, LOOK_SCRIPT, NAME_JS, PRESSABLES_JS } from "../siteAgent";
+import { BOX_JS, KEY_CODES, LENT_TEXT, LOOK_SCRIPT, NAME_JS, PRESSABLES_JS } from "../pageScripts";
 import { showsLentMafold } from "../siteSignIn";
 import { unsealed } from "../sites";
 import type { SiteAgentKey, SiteAgentLook } from "../../shared/desktopHost.generated";
 import { farFrames, frameOffset, FrameWorlds, framePath, scrollIn, type FarFrame, type FramePoint, type Send } from "./frames";
 import { CDP_ALLOWED, CDP_TYPING, LOAD_MS, MAX_ANSWER, MAX_READ, RunCallError } from "./plan";
 
-/** The scripts' world in the tab's top frame (siteAgent.ts uses 1999, siteFreeze.ts 1998). */
+/** The scripts' world in the tab's top frame (siteFreeze.ts uses 1998). */
 const WORLD = 1997;
 /** A shot as the agent gets it: wide enough to read, small enough to carry. */
 const SHOT_WIDTH = 1280;

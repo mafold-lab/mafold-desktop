@@ -31,6 +31,8 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BaseWindow } from "electron";
 
+import type { WindowCorners } from "../shared/desktopHost.generated";
+
 import { log } from "./log";
 
 /** In userData, beside window-state.json. */
@@ -45,8 +47,9 @@ const TRIAL_MS = 15_000;
 /** A see-through window's background: what shows in the cut corners. */
 export const CLEAR = "#00000000";
 
-/** Cuts a whole window to a corner, in points; 0 leaves the system's. */
-export type WindowCut = (win: BaseWindow, corner: number) => void;
+/** Cuts a whole window to a corner, in points, or each corner to its own;
+ *  0 leaves the system's. */
+export type WindowCut = (win: BaseWindow, corner: number | WindowCorners) => void;
 
 /** What the page last said (bridge.ts): `on` — flag `windowCorners`,
  *  `shadow` — flag `windowCornerShadow`. */
@@ -119,7 +122,11 @@ function startTrial(dir: string, version: string): void {
   process.once("exit", end);
 }
 
-type Native = { cut(handle: Buffer, radius: number): boolean; shape?(handle: Buffer, radius: number): boolean };
+type Native = {
+  cut(handle: Buffer, radius: number): boolean;
+  shape?(handle: Buffer, radius: number): boolean;
+  shapeEach?(handle: Buffer, tl: number, tr: number, br: number, bl: number): boolean;
+};
 
 let native: Native | null | undefined;
 
@@ -146,8 +153,24 @@ export function windowCut(dir: string, system: string, version: string): WindowC
   if (!loaded) return null;
   const { cut, shape } = loaded;
   const shaped = shape && readCornerShadow(dir, system, version) ? shape : null;
+  const each = shaped && loaded.shapeEach ? loaded.shapeEach : null;
   return (win, corner) => {
     const handle = win.getNativeWindowHandle();
+    // Each corner its own (the window in its tabs, ops 12-21): only macOS's own
+    // shape has corners of their own, and it cuts the window and draws its
+    // shadow from that one shape (native/windowCut.m `shapeEach`), so the layer
+    // is not cut. Where macOS isn't told corners, all four take the smallest.
+    if (typeof corner === "object") {
+      if (each) {
+        startTrial(dir, version);
+        if (each(handle, corner.tl, corner.tr, corner.br, corner.bl)) {
+          cut(handle, 0);
+          return;
+        }
+        log("macOS did not take the window's corners");
+      }
+      corner = Math.min(corner.tl, corner.tr, corner.br, corner.bl);
+    }
     if (!cut(handle, corner)) {
       log("the window has no layer to cut");
       return;

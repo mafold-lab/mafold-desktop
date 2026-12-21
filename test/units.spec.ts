@@ -377,6 +377,18 @@ describe("window chrome (macOS)", () => {
     expect(framePlan({ layout: "wide", fullscreen: true, corners: true, asked: 10 }, size).corner).toBe(0);
     expect([10, 0, WINDOW_CORNER, 10.5, -1, WINDOW_CORNER + 1, "10", null].map(readCornerRadius)).toEqual([10, 0, WINDOW_CORNER, null, null, null, null, null]);
   });
+
+  it("takes corners of their own: the list's on the left, the page's 10 on the right (ops 12-21 «only window的右上角»)", () => {
+    const size = { width: 1440, height: 900 };
+    const tabs = { tl: WINDOW_CORNER, tr: 10, br: 10, bl: WINDOW_CORNER };
+    expect(framePlan({ layout: "wide", fullscreen: false, corners: true, asked: tabs }, size).corner).toEqual(tabs);
+    expect(framePlan({ layout: "wide", fullscreen: true, corners: true, asked: tabs }, size).corner).toBe(0);
+    expect(framePlan({ layout: "phone", fullscreen: false, corners: true, asked: tabs }, size).corner).toBe(0);
+    expect(readCornerRadius(tabs)).toEqual(tabs);
+    // Four the same are one; a corner out of range, missing or not whole is the list's.
+    expect(readCornerRadius({ tl: 10, tr: 10, br: 10, bl: 10 })).toBe(10);
+    expect([{ ...tabs, tl: WINDOW_CORNER + 1 }, { ...tabs, br: 9.5 }, { tl: 10, tr: 10, br: 10 }, [10, 10, 10, 10], { ...tabs, bl: "30" }].map(readCornerRadius)).toEqual([null, null, null, null, null]);
+  });
   it("arranges the window inside the display's work area", () => {
     const area = { x: 0, y: 25, width: 1513, height: 957 };
     const cur = { x: 300, y: 200, width: 1100, height: 700 };

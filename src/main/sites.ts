@@ -104,7 +104,7 @@ const SEALED = [
 /** A site on a tab of the main window's page, or nothing. `tab` is the page's
  *  word (a `<webview>`'s `getWebContentsId()`), so it is checked: a guest of
  *  the page itself, in one of the sites' sessions, a profile's among them
- *  (siteAgent.ts, siteFreeze.ts). */
+ *  (siteFreeze.ts). */
 export function pageSite(shell: Shell, tab: number): WebContents | null {
   const c = electronWebContents.fromId(tab);
   if (!c || c.isDestroyed() || c.getType() !== "webview") return null;
@@ -113,8 +113,8 @@ export function pageSite(shell: Shell, tab: number): WebContents | null {
   return siteSessionOf(c.session) ? c : null;
 }
 
-/** The sealed methods as Electron made them, for the shell's own use: an agent
- *  the person let use this tab (siteAgent.ts). Never handed to the page. */
+/** The sealed methods as Electron made them, for the shell's own use: a browser run
+ *  (browserRuns/pageApi.ts). Never handed to the page. */
 export function unsealed(contents: WebContents): Pick<WebContents, (typeof SEALED)[number]> {
   const real = Object.getPrototypeOf(contents) as Record<string, unknown>;
   const out: Record<string, unknown> = {};
@@ -161,13 +161,11 @@ function guardSite(contents: WebContents, shell: Shell): void {
   contents.on("before-mouse-event", (_e, mouse) => {
     if (mouse.type === "mouseDown") {
       shell.siteActs.saw(contents, Date.now());
-      shell.siteAgents?.input(contents);
     }
   });
   contents.on("before-input-event", (e, input) => {
     if (input.type === "keyDown") {
       shell.siteActs.saw(contents, Date.now());
-      shell.siteAgents?.input(contents);
     }
     const key = siteShortcut(input, process.platform === "darwin");
     if (!key) return;

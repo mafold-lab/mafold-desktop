@@ -38,7 +38,6 @@ import { enableShareExtension } from "./shareExtension";
 import { Shell } from "./shell";
 import { guardSites } from "./sites";
 import { SavedFiles } from "./savedFiles";
-import { SiteAgents, siteAgentConfirm } from "./siteAgent";
 import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
 import { createTray, refreshTray, trayLabels } from "./tray";
 import { initUpdater } from "./updater";
@@ -139,12 +138,6 @@ if (!app.requestSingleInstanceLock()) {
     // sessions of those brought in before are guarded here, before the page
     // can show one.
     if (os === "macos") s.browserProfiles = new BrowserProfiles(s);
-    // An agent the person lets use a site tab (cap `site-agent`). Its grants
-    // go with the page's listening: a page that reloaded draws no Stop.
-    s.siteAgents = new SiteAgents(s, siteAgentConfirm(s));
-    s.onUnsubscribe((name) => {
-      if (name === "site-agent") s.siteAgents?.endAll();
-    });
     // An agent's browser program, run here (cap `browser-runs`): its door is
     // open while the page listens — the page shows the agents' tabs — and
     // every run stops when it stops, or the app quits.

@@ -5,7 +5,7 @@
 // network, stopped at once by the page or by its client going, and waiting
 // while the person has its tabs. The fixture page plays the page: it opens
 // each tab asked for as a `<webview>`, laid out and out of sight, as
-// sites.spec.ts and siteAgent.spec.ts do; the test plays the agent's client.
+// sites.spec.ts does; the test plays the agent's client.
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";

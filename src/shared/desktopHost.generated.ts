@@ -99,10 +99,12 @@ export const HOST_CAPS = [
   // shell keeps it for its next launch: a window is made see-through or not,
   // once.
   "window-corners",
-  // `window-corner-now` (macOS) — `setWindowCorner`: the main window's corner
-  // for now, in a window cut under `window-corners` — a radius up to its
-  // `WINDOW_CORNER` (the window in its tabs asks for Dia's 10), or null for that
-  // again. A window with no cut keeps the system's.
+  // `window-corner-now` (macOS) — `setWindowCorner`: the main window's corners
+  // for now, in a window cut under `window-corners` — one radius up to its
+  // `WINDOW_CORNER`, or each corner its own (`WindowCorners`: the window in its
+  // tabs is the list's on the left and Dia's 10 on the right), or null for the
+  // list's again. A window with no cut keeps the system's. A shell older than
+  // 0.1.35 takes a radius only: corners of their own are the list's there.
   "window-corner-now",
   // `site-tabs` — a link opens as a tab on the app page: the page draws the
   // tab and a `<webview>` in `SITE_PARTITION` (the shell refuses any other),
@@ -115,14 +117,6 @@ export const HOST_CAPS = [
   // forgets it all when the last contents of that session goes, whoever closed
   // it: the page can't leave anything behind by reloading or dying.
   "site-incognito",
-  // `site-agent` — an agent uses one site tab: the shell asks the person in a
-  // dialog of its own (`siteAgent.grant`), then reads that tab (`look`, a
-  // picture by `shot`) and acts in it with real input (`act`), until the page
-  // ends the grant or the tab goes. Nothing in the page can do any of that to
-  // a site by itself (mafold-desktop sites.ts `SEALED`). Password fields are
-  // never typed into or read. `on("site-agent")` says the person did something
-  // in a granted tab, or that a grant ended.
-  "site-agent",
   // `site-freeze` — a site tab put away (the page of tabs minimized) goes
   // still: `freezeSite(tab, true)` pauses what it is playing, mutes it and
   // freezes the page (no timers, no scripts) until `freezeSite(tab, false)`,
@@ -139,7 +133,7 @@ export const HOST_CAPS = [
   // agent's face, answered by `browserRuns.tab(ask, id)`. How a run stands
   // comes as `state`; Stop, Take over and Hand back are the person's
   // (`browserRuns.stop` / `control`). Nothing in the page reads or acts in
-  // those tabs: the shell does, as for `site-agent`, never in a password field.
+  // those tabs: the shell does, never in a password field.
   "browser-runs",
   // `browser-profiles` (macOS) — the logins of the person's Chrome and Safari
   // profiles, brought into Mafold's browser (Settings ▸ Connections ▸ Browsers,
@@ -166,9 +160,8 @@ export const HOST_CAPS = [
   // profile's unless left out) are lent; their mafold.com pages are signed in
   // with them before they run, so a site's "Sign in with Mafold" opens on the
   // account chooser. Never incognito. Until the page has said anything the
-  // tabs are left as they are; `lend: null` takes back what was lent. An
-  // agent using a tab can't read or act in a mafold.com page that is lent
-  // (`SiteAgentError` `mafold`).
+  // tabs are left as they are; `lend: null` takes back what was lent. A
+  // browser run can't read or act in a mafold.com page that is lent.
   "site-signin",
   // `chat-windows` — a conversation in a window of its own: `openChatWindow`
   // opens one (or brings it up). Such a window is the web app again with
@@ -422,6 +415,15 @@ export const MAX_DESK_OPEN = 1024 * 1024;
  *  and 3 from its side, and runs beside this curve at that distance. */
 export const WINDOW_CORNER = 30;
 
+/** Each of the main window's corners its own (`setWindowCorner`), in points,
+ *  in the same curve, from none to `WINDOW_CORNER`. */
+export interface WindowCorners {
+  tl: number;
+  tr: number;
+  br: number;
+  bl: number;
+}
+
 /** `soloChannel` and `openChatWindow`'s channel for a conversation's #all, which
  *  has no channel id. */
 export const ALL_CHANNEL = "all";
@@ -492,7 +494,7 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "site-agent" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app";
 
 /** A box in the page, CSS px from the top-left of its viewport (`chat-window-fold`). */
 export interface PageRect {
@@ -502,9 +504,9 @@ export interface PageRect {
   height: number;
 }
 
-/** One thing on a site an agent can act on (`site-agent` `look`): its ref for
- *  `locate`, what it is, what it says, and where it is in the site's viewport
- *  (CSS px). `off`: outside the viewport now; `locate` scrolls to it. */
+/** One thing on a site a browser run can act on (its `look`): its ref,
+ *  what it is, what it says, and where it is in the site's viewport
+ *  (CSS px). `off`: outside the viewport now. */
 export interface SiteAgentItem {
   ref: string;
   role: string;
@@ -528,43 +530,8 @@ export interface SiteAgentLook {
   shot?: string;
 }
 
-/** Where a thing is, after it was scrolled into view: site viewport CSS px. */
-export interface SiteAgentBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/** One act, as real input. `click` is a point in the site's viewport; `type`
- *  goes where the keyboard is (never a password field); `key` is one named key;
- *  `scroll` moves by that many px down (negative: up) at the viewport's middle;
- *  `goto` opens an address in the tab, by the tab's own rules. */
-export type SiteAgentAct =
-  | { click: { x: number; y: number } }
-  | { type: string }
-  | { key: SiteAgentKey }
-  | { scroll: number }
-  | { goto: string };
-
 export const SITE_AGENT_KEYS = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", "Space"] as const;
 export type SiteAgentKey = (typeof SITE_AGENT_KEYS)[number];
-
-export type SiteAgentActResult = { ok: true } | { ok: false; error: SiteAgentError };
-
-/** `ended`: no such grant (any more). `password`: the keyboard is in a password
- *  field. `refused`: the shell's rules for the tab said no (`goto`). `failed`:
- *  the site didn't take it (its page went, …). `mafold`: the tab is on a
- *  mafold.com page signed in with the person's own account (`site-signin`). */
-export type SiteAgentError = "ended" | "password" | "refused" | "failed" | "mafold";
-
-/** `site-agent` events: the person did something in a granted tab (`input`;
- *  the agent's own input doesn't count), or a grant ended (`ended`: the tab
- *  closed, or the page let it go). */
-export interface SiteAgentEvent {
-  grant: string;
-  kind: "input" | "ended";
-}
 
 /** How an agent's browser run stands (`browser-runs`): the agent is
  *  `working`; it asked the person for a step (`needs-you`, `why` says which)
@@ -1410,8 +1377,6 @@ export interface MafoldHost {
   on(ev: "open-incognito-link", cb: (url: string) => void): () => void;
   /** `browser-profiles`: a link a profile's tab opened (`ProfileLink`). */
   on(ev: "open-profile-link", cb: (link: ProfileLink) => void): () => void;
-  /** `site-agent`: see `SiteAgentEvent`. Grants end when nobody listens. */
-  on(ev: "site-agent", cb: (e: SiteAgentEvent) => void): () => void;
   /** `browser-runs`: see `BrowserRunsEvent`. Listening opens the door to
    *  agents' programs; when nobody listens, it closes and every run stops. */
   on(ev: "browser-runs", cb: (e: BrowserRunsEvent) => void): () => void;
@@ -1443,26 +1408,12 @@ export interface MafoldHost {
    *  `shadow`: an older shell ignores it and only cuts. */
   setWindowCorners?(on: boolean, shadow?: boolean): void;
   /** `window-corner-now` only — check the cap; an older shell has no such
-   *  method. Null ⇒ the window's own corner again. */
-  setWindowCorner?(radius: number | null): void;
+   *  method. Null ⇒ the window's own corner again. Corners of their own need
+   *  desktop 0.1.35; an older shell takes them as null. */
+  setWindowCorner?(radius: number | WindowCorners | null): void;
   /** `site-tabs` only — check the cap; an older shell has no such method.
    *  Everything sites stored here, and what they were allowed. */
   clearSiteData?(): Promise<boolean>;
-  /** `site-agent` only — check the cap; an older shell has no such object.
-   *  `tab` is the site's `<webview>` (`getWebContentsId()`), `agent` the
-   *  agent's Mafold username: what the dialog names. */
-  siteAgent?: {
-    /** Ask the person, in the shell's own dialog. A grant id, or null (no). */
-    grant(tab: number, agent: string): Promise<string | null>;
-    /** Let it go (Stop). The tab stays, the person's again. */
-    end(grant: string): void;
-    /** null once the grant has ended. */
-    look(grant: string, shot?: boolean): Promise<SiteAgentLook | null>;
-    /** Bring a thing from the last `look` into view and say where it is now,
-     *  by its ref, or by what it says when `ref` isn't one. */
-    locate(grant: string, ref: string): Promise<SiteAgentBox | null>;
-    act(grant: string, act: SiteAgentAct): Promise<SiteAgentActResult>;
-  };
   /** `browser-runs` only — check the cap; an older shell has no such object. */
   browserRuns?: {
     /** The answer to an `open`: the new tab's `<webview>`
@@ -1701,11 +1652,6 @@ export const IPC = {
   updateInstall: "mafold-host:update-install",
   updateCheck: "mafold-host:update-check",
   siteDataClear: "mafold-host:site-data-clear",
-  siteAgentGrant: "mafold-host:site-agent-grant",
-  siteAgentEnd: "mafold-host:site-agent-end",
-  siteAgentLook: "mafold-host:site-agent-look",
-  siteAgentLocate: "mafold-host:site-agent-locate",
-  siteAgentAct: "mafold-host:site-agent-act",
   browserRunsTab: "mafold-host:browser-runs-tab",
   browserRunsStop: "mafold-host:browser-runs-stop",
   browserRunsControl: "mafold-host:browser-runs-control",

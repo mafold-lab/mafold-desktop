@@ -20,7 +20,7 @@ import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAgentName, readAgentRef, readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteAct, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readSavedCorners, saveWindowCorners } from "./windowCorners";
 import {
   IPC,
@@ -50,9 +50,6 @@ import {
   type ProcessSample,
   type RuntimeLoginResult,
   type RuntimeLoginStart,
-  type SiteAgentActResult,
-  type SiteAgentBox,
-  type SiteAgentLook,
 } from "../shared/desktopHost.generated";
 import type { DaemonManager } from "./daemon/manager";
 import { isChannel, isUsername } from "./daemon/model";
@@ -276,50 +273,6 @@ export function registerBridge(
     "failed",
   );
 
-  // An agent on a site tab (siteAgent.ts): the person says yes in the shell's
-  // dialog; everything after that is checked against that grant.
-  const agents = shell.siteAgents;
-  if (agents) {
-    handle<string | null>(
-      IPC.siteAgentGrant,
-      (tab, agent) => {
-        const t = readTabId(tab);
-        const a = readAgentName(agent);
-        return t && a ? agents.grant(t, a) : null;
-      },
-      null,
-    );
-    on(IPC.siteAgentEnd, (_e, grant) => {
-      const g = readGrantId(grant);
-      if (g) agents.end(g);
-    });
-    handle<SiteAgentLook | null>(
-      IPC.siteAgentLook,
-      (grant, shot) => {
-        const g = readGrantId(grant);
-        return g ? agents.look(g, shot === true) : null;
-      },
-      null,
-    );
-    handle<SiteAgentBox | null>(
-      IPC.siteAgentLocate,
-      (grant, ref) => {
-        const g = readGrantId(grant);
-        const r = readAgentRef(ref);
-        return g && r ? agents.locate(g, r) : null;
-      },
-      null,
-    );
-    handle<SiteAgentActResult>(
-      IPC.siteAgentAct,
-      (grant, act) => {
-        const g = readGrantId(grant);
-        const a = readSiteAct(act);
-        return g && a ? agents.act(g, a) : { ok: false, error: "refused" };
-      },
-      { ok: false, error: "failed" },
-    );
-  }
 
   // An agent's browser program (browserRuns/): the page answers the shell's
   // asks for tabs, and has the person's Stop, Take over and Hand back. The

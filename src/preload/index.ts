@@ -62,16 +62,12 @@ import {
   type ProfileLink,
   type RuntimeLoginResult,
   type RuntimeLoginStart,
-  type SiteAgentAct,
-  type SiteAgentActResult,
-  type SiteAgentBox,
-  type SiteAgentEvent,
   type BrowserRunsEvent,
   type BrowserRunState,
-  type SiteAgentLook,
   type SiteSignIn,
   type UnreadSummary,
   type WindowAction,
+  type WindowCorners,
   type WindowLayout,
   type WindowState,
 } from "../shared/desktopHost.generated";
@@ -153,17 +149,6 @@ if (webOrigin && window.location.origin === webOrigin) {
       ? { answerOpenApp: (id: string, open: boolean, always: boolean) => ipcRenderer.send(IPC.answerOpenApp, id, open === true, always === true) }
       : null),
     clearSiteData: (): Promise<boolean> => ipcRenderer.invoke(IPC.siteDataClear),
-    ...(caps.includes("site-agent")
-      ? {
-          siteAgent: {
-            grant: (tab: number, agent: string): Promise<string | null> => ipcRenderer.invoke(IPC.siteAgentGrant, tab, agent),
-            end: (grant: string) => ipcRenderer.send(IPC.siteAgentEnd, grant),
-            look: (grant: string, shot?: boolean): Promise<SiteAgentLook | null> => ipcRenderer.invoke(IPC.siteAgentLook, grant, shot === true),
-            locate: (grant: string, ref: string): Promise<SiteAgentBox | null> => ipcRenderer.invoke(IPC.siteAgentLocate, grant, ref),
-            act: (grant: string, act: SiteAgentAct): Promise<SiteAgentActResult> => ipcRenderer.invoke(IPC.siteAgentAct, grant, act),
-          },
-        }
-      : null),
     ...(caps.includes("browser-runs")
       ? {
           browserRuns: {
@@ -280,17 +265,6 @@ if (webOrigin && window.location.origin === webOrigin) {
           }
         });
       }
-      if (name === "site-agent") {
-        return subscribe(name, (p) => {
-          if (typeof p !== "string") return;
-          try {
-            const e = JSON.parse(p) as { grant?: unknown; kind?: unknown };
-            if (typeof e.grant === "string" && (e.kind === "input" || e.kind === "ended")) (cb as unknown as (e: SiteAgentEvent) => void)({ grant: e.grant, kind: e.kind });
-          } catch {
-            /* a malformed frame is dropped */
-          }
-        });
-      }
       // `browser-runs`: an agent's run asks for a tab, says how it stands, or
       // closes a tab, as JSON; passed on in the shape the contract says.
       if (name === "browser-runs") {
@@ -385,7 +359,7 @@ if (webOrigin && window.location.origin === webOrigin) {
     windowControl: (action: WindowAction) => ipcRenderer.send(IPC.windowControl, action),
     setWindowLayout: (layout: WindowLayout) => ipcRenderer.send(IPC.setWindowLayout, layout),
     setWindowCorners: (on: boolean, shadow?: boolean) => ipcRenderer.send(IPC.setWindowCorners, on, shadow === true),
-    setWindowCorner: (radius: number | null) => ipcRenderer.send(IPC.setWindowCorner, radius),
+    setWindowCorner: (radius: number | WindowCorners | null) => ipcRenderer.send(IPC.setWindowCorner, radius),
     daemon: {
       status: (): Promise<DaemonStatus> => ipcRenderer.invoke(IPC.daemonStatus),
       enable: (username: string): Promise<DaemonEnableResult> => ipcRenderer.invoke(IPC.daemonEnable, username),
