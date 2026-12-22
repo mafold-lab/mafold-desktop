@@ -48,7 +48,9 @@ import { app, BrowserWindow, nativeTheme, screen, type BrowserWindowConstructorO
 import { watchFocus } from "./deskDrag";
 import { DESK_SIZE, DESK_WINDOW_FILE, DeskInbox, isKeptDesk, placeDesk, readDeskWindow, readOpenFeatures, writeDeskWindow } from "./deskWindowPlan";
 import { cascadedBounds } from "./chatWindowPlan";
-import { capsFor, NATIVE_TRAFFIC_POSITION } from "./chrome";
+import { capsFor, NATIVE_TRAFFIC_POSITION, ownChrome } from "./chrome";
+import { lightLabels, ShellLights } from "./shellLights";
+import { actOnWindow } from "./windowActions";
 import { attachContextMenu } from "./contextMenu";
 import { log, redact } from "./log";
 import { restoreZoom, zoomOnWheel } from "./pageZoom";
@@ -324,10 +326,7 @@ export class DeskWindow {
       if (!w.isVisible() && !w.isMinimized()) w.showInactive();
     } else if (action === "hide") this.putAway(w, end);
     else if (action === "close") end();
-    else if (action === "minimize") w.minimize();
-    else if (action === "fullscreen") w.setFullScreen(!w.isFullScreen());
-    else if (w.isMaximized()) w.unmaximize();
-    else w.maximize();
+    else actOnWindow(w, action);
   }
 
   /** A shortcut pressed on one of its sites (shell.ts `siteCommand`); `host`
@@ -410,7 +409,9 @@ export class DeskWindow {
       icon: mac ? undefined : resourcePath("icon-256.png"),
       // macOS: no title bar — the page draws the lights at the head of its
       // strip; until it does, the system's sit in the same slot.
-      ...(mac ? { titleBarStyle: "hidden" as const, trafficLightPosition: NATIVE_TRAFFIC_POSITION } : {}),
+      // Windows: the same, the shell's own until then (shellLights.ts).
+      ...(ownChrome(this.os) ? { titleBarStyle: "hidden" as const } : {}),
+      ...(mac ? { trafficLightPosition: NATIVE_TRAFFIC_POSITION } : {}),
     };
   }
 
@@ -428,6 +429,7 @@ export class DeskWindow {
     this.drawn = false;
     this.setUp(win, null);
     const page = win.webContents;
+    if (this.os === "windows") new ShellLights(win, page, lightLabels(shell));
 
     guardMainNavigation(page, shell, offlineUrl());
     attachContextMenu(page, shell);

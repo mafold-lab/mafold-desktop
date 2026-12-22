@@ -43,6 +43,7 @@ import {
   type ProcessRow,
   type ProcessSample,
   type DeskOpen,
+  type SiteDownload,
   type DiagnoseResult,
   type HostCap,
   type HostCommand,
@@ -194,6 +195,12 @@ if (webOrigin && window.location.origin === webOrigin) {
             ...(caps.includes("open-files")
               ? { open: (token: string, how?: "default" | "with"): Promise<OpenFileResult> => ipcRenderer.invoke(IPC.downloadsOpen, token, how === "with" ? "with" : "default") }
               : null),
+            ...(caps.includes("site-downloads")
+              ? {
+                  cancel: (id: string) => ipcRenderer.send(IPC.downloadsCancel, id),
+                  retry: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.downloadsRetry, id),
+                }
+              : null),
           },
         }
       : null),
@@ -237,6 +244,16 @@ if (webOrigin && window.location.origin === webOrigin) {
           try {
             const l = JSON.parse(p) as { profile?: unknown; url?: unknown };
             if (typeof l.profile === "string" && typeof l.url === "string") (cb as unknown as (l: ProfileLink) => void)({ profile: l.profile, url: l.url });
+          } catch {
+            /* a malformed frame is dropped */
+          }
+        });
+      }
+      if (name === "site-download") {
+        return subscribe(name, (p) => {
+          if (typeof p !== "string") return;
+          try {
+            (cb as unknown as (d: SiteDownload) => void)(JSON.parse(p) as SiteDownload);
           } catch {
             /* a malformed frame is dropped */
           }

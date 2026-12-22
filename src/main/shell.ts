@@ -22,6 +22,7 @@ import { RateLimit, RecentActs } from "./limits";
 import { log, redact } from "./log";
 import { PendingAuth } from "./oauth";
 import { appLinkScheme, isExternalUrl } from "./policy";
+import { SiteDownloads } from "./siteDownloads";
 import { siteSessionOf } from "./siteSessions";
 import type { PerfLog } from "./perfLog";
 import type { ProcessSampler } from "./processMetrics";
@@ -52,6 +53,8 @@ export class Shell {
   browserProfiles: BrowserProfiles | null = null;
   /** The files the page handed over to save, by token (savedFiles.ts). */
   savedFiles: SavedFiles | null = null;
+  /** What the sites' tabs are downloading, told to the page (siteDownloads.ts). */
+  readonly siteDownloads = new SiteDownloads(this);
   quitting = false;
   updateReady = false;
   /** The page stopped answering (window.ts): it cannot take the update's restart. */

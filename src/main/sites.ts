@@ -216,7 +216,7 @@ function guardSiteSession(shell: Shell, partition: string, saved: SiteGrants): S
   });
 
   guardPasskeyPicker(ses, shell);
-  guardDownloads(ses, shell);
+  guardDownloads(ses, shell, false, { incognito: partition === SITE_INCOGNITO_PARTITION });
   lendToSession(ses, partition);
   if (partition !== SITE_INCOGNITO_PARTITION) keepLogins(ses);
   return ses;

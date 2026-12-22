@@ -2,7 +2,7 @@
 // 跟网页第一帧同一张的静止加载画面(cover.ts)。
 //
 // The window is a BaseWindow and the page a view in it (`shell.page`), laid out
-// by frame.ts: on macOS, in the phone layout, the shell's own title bar sits
+// by frame.ts: on macOS and Windows, in the phone layout, the shell's own title bar sits
 // above the page. A BrowserWindow can't hold its page anywhere but the whole
 // window. So everything about the page — loading, its events, the bridge's
 // sender — is the page's web contents, never the window's.
@@ -17,7 +17,9 @@ import { resourcePath, staticPath } from "./paths";
 import { guardMainNavigation, PARTITION } from "./security";
 import type { Shell } from "./shell";
 import { DEFAULT_SIZE, fit, MIN_SIZE, minSizeFor, readSaved, writeSaved } from "./windowState";
-import { capsFor, NATIVE_TRAFFIC_POSITION } from "./chrome";
+import { capsFor, NATIVE_TRAFFIC_POSITION, ownChrome } from "./chrome";
+import { lightLabels, ShellLights, showWindowButtons } from "./shellLights";
+import { slotNoDragCss } from "./shellLightsPlan";
 import { WindowFrame } from "./frame";
 import { closePage } from "./pageClose";
 import { restoreZoom, zoomOnWheel } from "./pageZoom";
@@ -107,7 +109,10 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
     icon: mac ? undefined : resourcePath("icon-256.png"),
     // macOS: no title bar — the page runs to the top edge and draws the lights
     // itself (chrome.ts); until it does, the system's sit in the same slot.
-    ...(mac ? { titleBarStyle: "hidden" as const, trafficLightPosition: NATIVE_TRAFFIC_POSITION } : {}),
+    // Windows: the same, and until it does the shell's own sit there
+    // (shellLights.ts) — the system has none without its title bar.
+    ...(ownChrome(opts.os) ? { titleBarStyle: "hidden" as const } : {}),
+    ...(mac ? { trafficLightPosition: NATIVE_TRAFFIC_POSITION } : {}),
   });
   const caps = capsFor(opts.os);
   const view = new WebContentsView({
@@ -120,8 +125,9 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
   view.setBackgroundColor(ground());
   shell.window = win;
   shell.page = page;
-  // Where the page sits; on macOS, the phone layout's title bar above it (frame.ts).
-  const frame = new WindowFrame(win, view, caps.includes("window-titlebar"), min === MIN_SIZE, ground(), cut);
+  // Where the page sits; the phone layout's title bar above it (frame.ts).
+  const labels = lightLabels(shell);
+  const frame = new WindowFrame(win, view, caps.includes("window-titlebar"), min === MIN_SIZE, ground(), cut, opts.os, opts.os === "windows" ? { lights: new ShellLights(win, page, labels), labels } : null);
   shell.frame = frame;
   if (placed?.maximized) win.maximize();
 
@@ -174,7 +180,7 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
     shell.resetSubscriptions();
     shell.pageHung = false;
     frame.newDocument();
-    if (mac && !win.isDestroyed()) win.setWindowButtonVisibility(true);
+    showWindowButtons(win, opts.os, true);
   };
   page.on("did-start-navigation", (e) => {
     if (e.isMainFrame && !e.isSameDocument) shell.leavingDocument();
@@ -277,7 +283,8 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
   // 窗口当场出来,上面盖着跟网页第一帧同一张加载画面,网页好了再撤(cover.ts)——
   // 不再等网页第一帧(ready-to-show):网络慢时点了图标好几秒什么都没有。开机在托盘
   // 里起的(startHidden)照样不出来,盖层照样盖上、到时候撤。
-  raiseCover(win, { webOrigin: shell.cfg.webOrigin, offlineUrl: offlineUrl(), ground, page, frame });
+  raiseCover(win, { webOrigin: shell.cfg.webOrigin, offlineUrl: offlineUrl(), ground, page, frame, css: opts.os === "windows" ? slotNoDragCss() : "" });
+  frame.raiseLights();
   if (!opts.startHidden) win.show();
   else putAway();
 

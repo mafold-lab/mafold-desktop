@@ -79,18 +79,18 @@ export function coverStep(e: CoverEvent, at: CoverAt): CoverStep {
 /** 盖层的整页 HTML:只有一张静止画面 —— 没有脚本(那层也不开 JS),CSP 只放行
  *  内联样式和 data: 图。<html data-boot="on"> 直接写在标签里(loadingFrame.ts 认的
  *  就是这个标记);深浅色不写 data-theme,交给 prefers-color-scheme,跟着壳走。 */
-export function coverPage(ground: LoadingGround): string {
+export function coverPage(ground: LoadingGround, css = ""): string {
   const frame = loadingFrame(ground, LOADING_ICON_URI);
   return [
     `<!doctype html><html data-boot="on"><head><meta charset="utf-8">`,
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`,
-    `<title>Mafold</title><style>${frame.css}</style></head>`,
+    `<title>Mafold</title><style>${frame.css}${css}</style></head>`,
     `<body>${frame.html}</body></html>`,
   ].join("");
 }
 
 /** 盖层加载的地址:coverPage 整页放进 data: URL。 */
-export const coverUrl = (ground: LoadingGround): string => `data:text/html;base64,${Buffer.from(coverPage(ground), "utf8").toString("base64")}`;
+export const coverUrl = (ground: LoadingGround, css = ""): string => `data:text/html;base64,${Buffer.from(coverPage(ground, css), "utf8").toString("base64")}`;
 
 export interface CoverLift {
   /** 还盖着。 */

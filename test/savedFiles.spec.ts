@@ -44,6 +44,17 @@ describe("SavedFiles", () => {
     expect(files.pathOf(token)).toBeNull();
   });
 
+  it("keeps an incognito tab's file for this launch only", () => {
+    const dir = mkdtempSync(join(tmpdir(), "saved-files-"));
+    const files = new SavedFiles(dir, Date.now, () => true);
+    const kept = files.keep("/Downloads/a.pdf");
+    const fleeting = files.keep("/Downloads/b.pdf", false);
+    expect(files.pathOf(fleeting)).toBe("/Downloads/b.pdf");
+    const next = new SavedFiles(dir, Date.now, () => true);
+    expect(next.pathOf(kept)).toBe("/Downloads/a.pdf");
+    expect(next.pathOf(fleeting)).toBeNull();
+  });
+
   it("remembers across launches, newest MAX_KEPT, and names nothing it didn't save", () => {
     const dir = mkdtempSync(join(tmpdir(), "saved-files-"));
     const first = new SavedFiles(dir, Date.now, () => true);

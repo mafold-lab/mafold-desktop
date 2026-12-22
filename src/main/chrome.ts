@@ -1,4 +1,4 @@
-// The window's own chrome on macOS: no title bar, and the close / minimise /
+// The window's own chrome on macOS and Windows: no title bar, and the close / minimise /
 // zoom lights drawn by the page where mafold-mac drew them — a 58×44 frosted
 // pill, 10pt from the top, three 12pt dots 6pt apart (mafold-mac
 // ConversationListViewController RailMetrics.trafficPillWidth /
@@ -8,7 +8,10 @@
 //
 // When the page does NOT draw them — the offline page, a page that has not
 // loaded yet — the system's lights come back, placed in that same pill slot,
-// so the window can always be closed and never looks broken.
+// so the window can always be closed and never looks broken. Windows has no
+// system lights to bring back in a window without its title bar, so there the
+// shell draws the same three itself (shellLights.ts; ops 12-21 「Windows端可以
+// 不显示那个顶上的那一条bar 而是画trafficlight」).
 //
 // Below the web's desktop breakpoint there is no chat-list header for the pill
 // to sit in. There the shell draws a title bar of its own above the page —
@@ -34,21 +37,25 @@ export const NATIVE_TRAFFIC_POSITION = { x: TRAFFIC_PILL.left + 2, y: TRAFFIC_PI
  *  system puts them in its own (their frame's top-left; ~16pt buttons). */
 export const TITLE_BAR = { height: 32, lights: { x: 8, y: 8 } } as const;
 
-/** What this shell offers on this OS: drawing the window's own lights — and
- *  the green light's arranging, the title bar that takes over from them in the
- *  phone layout, and the window's own corners — is a macOS thing (Windows keeps
- *  its native frame), and so are the share extension and bringing in the
+/** The windows of this OS have no title bar of the system's: the page draws the
+ *  lights, and the shell's bar takes over from them in the phone layout. */
+export const ownChrome = (os: Os): boolean => os === "macos" || os === "windows";
+const OWN_CHROME: readonly HostCap[] = ["window-controls", "window-titlebar"];
+
+/** What this shell offers on this OS. The green light's arranging and the
+ *  window's own corners are a macOS thing (on Windows it maximizes and
+ *  restores, and the system rounds the window), and so are the share extension and bringing in the
  *  logins of the Mac's Chrome and Safari (browserProfiles/: the Keychain, and
  *  where those browsers keep their files there). */
-const MAC_ONLY: readonly HostCap[] = ["window-controls", "window-arrange", "window-titlebar", "window-corners", "window-corner-now", "share-inbox", "browser-profiles", "site-profiles"];
-export const capsFor = (os: Os): HostCap[] => HOST_CAPS.filter((c) => !MAC_ONLY.includes(c) || os === "macos");
+const MAC_ONLY: readonly HostCap[] = ["window-arrange", "window-corners", "window-corner-now", "share-inbox", "browser-profiles", "site-profiles"];
+export const capsFor = (os: Os): HostCap[] => HOST_CAPS.filter((c) => (!MAC_ONLY.includes(c) || os === "macos") && (!OWN_CHROME.includes(c) || ownChrome(os)));
 
 export interface Point {
   x: number;
   y: number;
 }
 
-/** The window's frame on macOS: whether the shell's title bar shows, where the
+/** The window's frame on macOS and Windows: whether the shell's title bar shows, where the
  *  page sits under it, where the system's lights go, and how round the corners
  *  are drawn. The bar shows in the phone layout out of full screen (full screen
  *  has a bar of its own, on hover). Corners follow the chat list (`corners`:
@@ -56,12 +63,13 @@ export interface Point {
  *  mask a see-through window as they do any other, and full screen has none.
  *  `asked`: the corners the page asks for now (`window-corner-now`: the window
  *  in its tabs is the list's on the left and Dia's 10 on the right, ops 12-21),
- *  over the list's, where there is one. */
+ *  over the list's, where there is one. `barStays`: Windows' full screen has no
+ *  bar of its own on hover, so the shell's stays up in it. */
 export function framePlan(
-  at: { layout: "phone" | "wide"; fullscreen: boolean; corners?: boolean; asked?: number | WindowCorners | null },
+  at: { layout: "phone" | "wide"; fullscreen: boolean; corners?: boolean; asked?: number | WindowCorners | null; barStays?: boolean },
   size: { width: number; height: number },
 ): { bar: boolean; page: Rect; lights: Point; corner: number | WindowCorners } {
-  const bar = at.layout === "phone" && !at.fullscreen;
+  const bar = at.layout === "phone" && (!at.fullscreen || !!at.barStays);
   const top = bar ? TITLE_BAR.height : 0;
   return {
     bar,

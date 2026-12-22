@@ -4,7 +4,8 @@
 // it, the shell draws a title bar of its own above the page — the system's
 // lights and the window's title — and the page, a bar shorter, draws no window
 // chrome at all, so no screen of it has to make room for any (frame.ts,
-// chrome.ts). Windows and Linux keep the system's frame at every width. The
+// chrome.ts). Windows does the same (ops 12-21), the lights in the bar the
+// shell's own; Linux keeps the system's frame at every width. The
 // window goes down to 390×480 on every OS (windowState.ts; on macOS once the
 // page says it knows the bar). The real shell, the real web screens: the page is
 // mafold-web's window-lights harness with the English pack
@@ -30,7 +31,7 @@
 // that does not minimise, fail it. So do the page's own invariants in the real
 // window: the preload's host is the one in use, the page draws the lights
 // where it should and nowhere else, a title bar sits above it where there
-// should be one (macOS below 1024, Windows), and it is in the appearance it
+// should be one (macOS and Windows, below 1024), and it is in the appearance it
 // was asked for.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -53,8 +54,8 @@ const SIZES = [
 type Size = (typeof SIZES)[number];
 /** The dark set: every size, as light. */
 const DARK_SIZES: readonly Size[] = SIZES;
-/** A title bar is at least this tall, in points (Windows ~31). */
-const TITLE_BAR_MIN = 20;
+/** No title bar of the system's: the page draws the lights, or the shell's bar has them. */
+const OWN_CHROME = OS === "macos" || OS === "windows";
 /** The web's desktop breakpoint (useIsDesktop): at 100% zoom, a window this
  *  wide has the chat list's head for the page's lights, and no shell bar. */
 const WIDE = 1024;
@@ -274,7 +275,7 @@ const isOutcome = (v: object): v is Outcome => typeof (v as { ok?: unknown }).ok
 const outcomeText = (o: Outcome) => (o.ok ? `ok${o.note ? ` (${o.note})` : ""}` : `${o.notPermitted ? "not permitted" : "n/a"}: ${o.reason}`);
 const prefix = OS === "macos" ? "mac" : OS === "windows" ? "win" : "linux";
 
-test("the page in the window is the shots page, on the shell's own host, which offers the bar on macOS", async () => {
+test("the page in the window is the shots page, on the shell's own host, which offers the bar on macOS and Windows", async () => {
   const page = await open(SIGNED_IN);
   const host = await page.evaluate(() => {
     const h = (window as unknown as { mafoldHost?: { version: string; os: string; caps: string[] } }).mafoldHost;
@@ -284,7 +285,8 @@ test("the page in the window is the shots page, on the shell's own host, which o
   // The harness keeps a host that is already there (harness.tsx); its stand-in says 0.0.0-harness.
   expect(host, "the preload's window.mafoldHost").not.toBeNull();
   expect(host!.version).not.toBe("0.0.0-harness");
-  for (const cap of ["window-controls", "window-arrange", "window-titlebar"]) expect(host!.caps.includes(cap), cap).toBe(OS === "macos");
+  for (const cap of ["window-controls", "window-titlebar"]) expect(host!.caps.includes(cap), cap).toBe(OWN_CHROME);
+  expect(host!.caps.includes("window-arrange")).toBe(OS === "macos");
   // English, not keys.
   await text(page, "Peer");
   await menuCommand(s!.l.app, "CmdOrCtrl+,");
@@ -311,17 +313,16 @@ async function shoot(size: Size, screens: Screen[]): Promise<string[]> {
     if (fits) problems.push(note);
     else summary.notes.push(note);
   }
-  // The title bar: the page starts below the window's top. macOS: the shell's
-  // own, below the breakpoint only; Windows: the system's, always (Linux under
-  // xvfb has no window manager to draw one).
+  // The title bar: the page starts below the window's top. macOS and Windows:
+  // the shell's own, below the breakpoint only (Linux under xvfb has no window
+  // manager to draw one).
   const wide = g.bounds.width >= WIDE;
   const bar = g.page.y - g.bounds.y;
   summary.titleBar[tag] = bar;
-  if (OS === "macos" && wide && bar !== 0) problems.push(`a bar above the page at ${g.bounds.width} wide: it starts ${bar}pt below the window's top`);
-  if (OS === "macos" && !wide && bar !== 32) problems.push(`the page starts ${bar}pt below the window's top at ${g.bounds.width} wide, not under a 32pt bar`);
-  if (OS === "windows" && bar < TITLE_BAR_MIN) problems.push(`no title bar above the page: it starts ${bar}pt below the window's top`);
-  // The page draws the lights on macOS in the wide layout only.
-  const lights = OS === "macos" && wide;
+  if (OWN_CHROME && wide && bar !== 0) problems.push(`a bar above the page at ${g.bounds.width} wide: it starts ${bar}pt below the window's top`);
+  if (OWN_CHROME && !wide && bar !== 32) problems.push(`the page starts ${bar}pt below the window's top at ${g.bounds.width} wide, not under a 32pt bar`);
+  // The page draws the lights in the wide layout only.
+  const lights = OWN_CHROME && wide;
   for (const screen of screens) {
     const base = `${prefix}-${size.width}-${screen.name}`;
     const rec: ShotRecord = { size: tag, screen: screen.name, window: "", page: "" };
@@ -393,8 +394,8 @@ async function inputReaches(page: Page, g: Geometry, at?: [number, number]): Pro
   return { ok: false, notPermitted: true, reason: "the page saw no mouse move (the system dropped the posted events)" };
 }
 
-test("real input on the window's chrome: the shell's bar at 390, the page's strip and lights at 1440 (macOS)", async () => {
-  test.skip(OS !== "macos", "the title bar's buttons are read through macOS Accessibility");
+test("real input on the window's chrome: the shell's bar at 390, the page's strip and lights at 1440", async () => {
+  test.skip(!OWN_CHROME, "the system's own frame");
   test.setTimeout(480_000);
   const { l } = s!;
   const pid = l.app.process().pid!;
@@ -428,11 +429,17 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
       add("the page's head takes the mouse (no bar left over it)", head.ok ? "ok" : "failed", head.ok ? "a move at (150,24) reached the page" : head.reason);
     }
     // A point that drags: the middle of the shell's bar, clear of the lights;
-    // or the page's strip above its pill row (10pt tall), well right of them.
+    // or the page's strip above its pill row (10pt tall), well right of them. On
+    // Windows the strip's top 5 resize the window, as any window's edge does.
     const dragAt = (geo: Geometry): [number, number] =>
-      wide ? [geo.page.x + 300, geo.page.y + 4] : [geo.bounds.x + Math.round(geo.bounds.width / 2), geo.bounds.y + Math.round((geo.page.y - geo.bounds.y) / 2)];
+      wide ? [geo.page.x + 300, geo.page.y + (OS === "windows" ? 7 : 4)] : [geo.bounds.x + Math.round(geo.bounds.width / 2), geo.bounds.y + Math.round((geo.page.y - geo.bounds.y) / 2)];
     // The lights, on screen: the system's through Accessibility, or the page's own buttons.
     const lightsNow = async (geo: Geometry): Promise<{ close: Rect; minimize: Rect } | string> => {
+      // Windows: the shell's own three in its bar (frame.ts: 12 in, 18 apart).
+      if (!wide && OS === "windows") {
+        const at = (i: number): Rect => ({ x: geo.bounds.x + 12 + i * 18, y: geo.bounds.y + 10, width: 12, height: 12 });
+        return { close: at(0), minimize: at(1) };
+      }
       if (!wide) {
         const b = await windowButtons(pid);
         if (isOutcome(b)) return outcomeText(b);
@@ -455,11 +462,11 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
       if (typeof lights === "string") add(`hover ${lightsAre}`, wide ? "failed" : "not permitted", lights);
       else {
         const b = lights.close;
-        await mouse(["move", Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2)]);
+        await mouse(["move", Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2)], g.scale);
         await settle(600);
-        const o = await captureWindow(l.app, join(OUT, `mac-${width}-hover.png`));
-        add(`hover ${lightsAre}`, o.ok ? "ok" : "not permitted", o.ok ? `lights at ${JSON.stringify(lights)}; picture mac-${width}-hover.png` : outcomeText(o));
-        await mouse(["move", g.page.x + Math.round(g.page.width / 2), g.page.y + Math.round(g.page.height / 2)]);
+        const o = await captureWindow(l.app, join(OUT, `${prefix}-${width}-hover.png`));
+        add(`hover ${lightsAre}`, o.ok ? "ok" : "not permitted", o.ok ? `lights at ${JSON.stringify(lights)}; picture ${prefix}-${width}-hover.png` : outcomeText(o));
+        await mouse(["move", g.page.x + Math.round(g.page.width / 2), g.page.y + Math.round(g.page.height / 2)], g.scale);
       }
     }
 
@@ -469,7 +476,7 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
       const [x, y] = dragAt(g);
       const dx = 80;
       const dy = 50;
-      const o = await mouse(["drag", x, y, x + dx, y + dy, 700, 24]);
+      const o = await mouse(["drag", x, y, x + dx, y + dy, 700, 24], g.scale);
       if (!o.ok) add(`drag ${bar}`, "not permitted", outcomeText(o));
       else {
         await settle(500);
@@ -486,7 +493,7 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
     if (/none/i.test(action)) add(`double-click ${bar}`, "not applicable", `AppleActionOnDoubleClick = ${action}`);
     else {
       const before = await geometry(l.app);
-      const o = await mouse(["dclick", ...dragAt(before)]);
+      const o = await mouse(["dclick", ...dragAt(before)], g.scale);
       if (!o.ok) add(`double-click ${bar}`, "not permitted", outcomeText(o));
       else {
         await settle(1500);
@@ -511,7 +518,7 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
     if (typeof now === "string") add("minimise light", wide ? "failed" : "not permitted", now);
     else {
       const m = now.minimize;
-      const o = await mouse(["click", Math.round(m.x + m.width / 2), Math.round(m.y + m.height / 2)]);
+      const o = await mouse(["click", Math.round(m.x + m.width / 2), Math.round(m.y + m.height / 2)], g.scale);
       if (!o.ok) add("minimise light", "not permitted", outcomeText(o));
       else {
         await settle(1200);
@@ -549,7 +556,7 @@ test("recording: the window from wide to 390", async () => {
   if (input.ok) {
     // The window's bottom-right corner, dragged left to past the minimum.
     const b = g.bounds;
-    const inset = OS === "windows" ? 4 : 3;
+    const inset = OS === "windows" ? -3 : 3; // Windows: the resize border is just outside what shows
     const from: [number, number] = [b.x + b.width - inset, b.y + b.height - inset];
     const o = await mouse(["drag", from[0], from[1], b.x + 300, from[1], 5000, 80], g.scale);
     const after = await geometry(l.app);

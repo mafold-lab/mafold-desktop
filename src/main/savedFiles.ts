@@ -29,6 +29,8 @@ export const ANSWER_KEPT_MS = 120_000;
 interface Saved {
   path: string;
   at: number;
+  /** For this launch only: an incognito tab's, never written down. */
+  fleeting?: true;
 }
 
 /** A token is 32 hex: what the page holds, and all it can name. */
@@ -58,14 +60,20 @@ export class SavedFiles {
 
   /** `link` was saved at `path`. */
   saved(link: string, path: string): string {
+    const token = this.keep(path);
+    this.answer(link, token);
+    return token;
+  }
+
+  /** A token for the file at `path`; past this launch only if `remember`. */
+  keep(path: string, remember = true): string {
     const token = randomBytes(16).toString("hex");
-    this.byToken.set(token, { path, at: this.now() });
+    this.byToken.set(token, { path, at: this.now(), ...(remember ? {} : { fleeting: true as const }) });
     while (this.byToken.size > MAX_KEPT) {
       const oldest = this.byToken.keys().next().value as string;
       this.byToken.delete(oldest);
     }
     this.persist();
-    this.answer(link, token);
     return token;
   }
 
@@ -129,7 +137,7 @@ export class SavedFiles {
   private persist(): void {
     if (!this.dir) return;
     try {
-      writeFileSync(file(this.dir), JSON.stringify(Object.fromEntries(this.byToken)));
+      writeFileSync(file(this.dir), JSON.stringify(Object.fromEntries([...this.byToken].filter(([, s]) => !s.fleeting))));
     } catch (e) {
       log("saved-files write failed:", String(e));
     }

@@ -116,6 +116,7 @@
     "desktop.window.center": "Center",
     "desktop.window.controls": "Window controls",
     "desktop.window.fill": "Fill",
+    "desktop.window.maximize": "Maximize",
     "desktop.window.tileLeft": "Left Half",
     "desktop.window.tileRight": "Right Half"
   },
@@ -236,6 +237,7 @@
     "desktop.window.center": "居中",
     "desktop.window.controls": "窗口控制",
     "desktop.window.fill": "填满",
+    "desktop.window.maximize": "最大化",
     "desktop.window.tileLeft": "左半屏",
     "desktop.window.tileRight": "右半屏"
   },
@@ -356,6 +358,7 @@
     "desktop.window.center": "居中",
     "desktop.window.controls": "視窗控制",
     "desktop.window.fill": "填滿",
+    "desktop.window.maximize": "最大化",
     "desktop.window.tileLeft": "左半屏",
     "desktop.window.tileRight": "右半屏"
   }

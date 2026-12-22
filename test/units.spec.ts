@@ -322,14 +322,15 @@ describe("page zoom, Chrome's way", () => {
 });
 
 describe("window chrome (macOS)", () => {
-  it("offers drawing the lights on macOS only", () => {
-    expect(capsFor("macos")).toContain("window-controls");
-    expect(capsFor("windows")).not.toContain("window-controls");
-    expect(capsFor("linux")).not.toContain("window-controls");
+  it("offers drawing the lights, and the bar they go in, on macOS and Windows (ops 12-21)", () => {
+    for (const cap of ["window-controls", "window-titlebar"] as const) {
+      expect(capsFor("macos")).toContain(cap);
+      expect(capsFor("windows")).toContain(cap);
+      expect(capsFor("linux")).not.toContain(cap);
+    }
     expect(capsFor("windows")).toContain("daemon");
-    // The green light's arranging travels with the drawn lights, and so does
-    // the title bar that takes over from them in the phone layout.
-    for (const cap of ["window-arrange", "window-titlebar", "window-corners"] as const) {
+    // On Windows the green light only maximizes and restores.
+    for (const cap of ["window-arrange", "window-corners"] as const) {
       expect(capsFor("macos")).toContain(cap);
       expect(capsFor("windows")).not.toContain(cap);
       expect(capsFor("linux")).not.toContain(cap);
@@ -359,6 +360,8 @@ describe("window chrome (macOS)", () => {
       // Where the page's pill draws them (it hides the system's while it does).
       expect(p.lights).toEqual(NATIVE_TRAFFIC_POSITION);
     }
+    // Windows' full screen brings no bar of the system's: the shell's stays.
+    expect(framePlan({ layout: "phone", fullscreen: true, barStays: true }, { width: 390, height: 700 }).bar).toBe(true);
     // Never a negative page, however short the window gets on the way.
     expect(framePlan({ layout: "phone", fullscreen: false }, { width: 390, height: 10 }).page.height).toBe(0);
   });

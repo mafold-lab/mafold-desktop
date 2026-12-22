@@ -6,6 +6,7 @@
 import { expect, test } from "@playwright/test";
 
 import { launch, startOrigins, type Launched, type Origins } from "./fixtures";
+import type { MafoldHost, SiteDownload } from "../src/shared/desktopHost.generated";
 
 const SITE_PARTITION = "persist:mafold-sites";
 const SITE_INCOGNITO_PARTITION = "mafold-sites-incognito";
@@ -426,5 +427,27 @@ test.describe("the ways out of a site", () => {
     await press(id, "#file");
     const { readdirSync } = await import("node:fs");
     await expect.poll(() => readdirSync(l.dirs.downloads)).toEqual(["report.txt"]);
+  });
+
+  test("the page hears a download from its start to its token, and shows the file by it", async () => {
+    await l.page.evaluate(() => {
+      const w = window as unknown as { mafoldHost: MafoldHost; __dl: SiteDownload[] };
+      w.__dl = [];
+      w.mafoldHost.on("site-download", (d) => void w.__dl.push(d));
+    });
+    const said = () => l.page.evaluate(() => (window as unknown as { __dl: SiteDownload[] }).__dl);
+    await addTag(site());
+    const id = await loaded();
+    await press(id, "#file");
+    await expect.poll(async () => (await said()).at(-1)?.state).toBe("done");
+    const all = await said();
+    expect(all[0]).toMatchObject({ name: "report.txt", state: "running" });
+    expect(new Set(all.map((d) => d.id)).size).toBe(1);
+    expect(all.at(-1)!.incognito).toBeUndefined();
+    const exists = (token: string) => l.page.evaluate((t) => (window as unknown as { mafoldHost: MafoldHost }).mafoldHost.downloads!.exists(t), token);
+    expect(await exists(all.at(-1)!.token!)).toBe(true);
+    // Nothing of where it came from or went to reaches the page.
+    expect(JSON.stringify(all)).not.toContain(l.dirs.downloads);
+    expect(JSON.stringify(all)).not.toContain("http");
   });
 });

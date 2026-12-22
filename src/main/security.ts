@@ -259,13 +259,15 @@ export function guardPasskeyPicker(ses: Session, shell: Shell): void {
 /** Every download lands in the Downloads folder under a name of its own, and
  *  says so when it is done. `remember` (the app's own session): a file the
  *  page handed over (a `blob:` link of the web origin) is noted in
- *  `shell.savedFiles`, so its Download can show where it went. */
-export function guardDownloads(ses: Session, shell: Shell, remember = false): void {
+ *  `shell.savedFiles`, so its Download can show where it went. `site`: the
+ *  sites' sessions, whose downloads the page shows as they go. */
+export function guardDownloads(ses: Session, shell: Shell, remember = false, site: { incognito: boolean } | null = null): void {
   ses.on("will-download", (_e, item) => {
     const dir = shell.cfg.test?.downloads ?? app.getPath("downloads");
     const name = uniqueName(item.getFilename(), (n) => existsSync(join(dir, n)));
     const path = join(dir, name);
     item.setSavePath(path);
+    if (site) shell.siteDownloads.began(item, ses, name, path, site.incognito);
     const link = item.getURL();
     const handed = remember && link.startsWith(`blob:${shell.cfg.webOrigin}/`) ? shell.savedFiles : null;
     item.once("done", (_ev, state) => {

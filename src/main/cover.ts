@@ -30,10 +30,11 @@ let showing: { view: WebContentsView; lift: CoverLift } | null = null;
 /** 给主窗口盖上加载画面,到时候自己撤。`ground` 是这会儿深浅色的 App 底色
  *  (window.ts 的 ground()):那层页面画出来之前,露出来的也是它。`page`:主窗口的页面
  *  (窗口里的一层子视图,window.ts);`frame`:它在窗口里的位置 —— macOS 手机布局下壳自己的
- *  标题栏在它上面(frame.ts),盖层只盖页面那一块,标题栏照常露着。 */
+ *  标题栏在它上面(frame.ts),盖层只盖页面那一块,标题栏照常露着。`css`:Windows 上把
+ *  壳自己那三颗灯的位置从这张画面的拖窗区域里挖掉(shellLightsPlan.ts)。 */
 export function raiseCover(
   win: BaseWindow,
-  opts: CoverAt & { ground: () => string; page: WebContents; frame: { pageBounds(): Rectangle; follow(fn: () => void): () => void } },
+  opts: CoverAt & { ground: () => string; page: WebContents; css?: string; frame: { pageBounds(): Rectangle; follow(fn: () => void): () => void } },
 ): void {
   const view = new WebContentsView({
     webPreferences: {
@@ -102,7 +103,7 @@ export function raiseCover(
   });
 
   showing = { view, lift };
-  void cover.loadURL(coverUrl(APP_GROUND)).catch((err: unknown) => log("cover failed to load:", String(err)));
+  void cover.loadURL(coverUrl(APP_GROUND, opts.css)).catch((err: unknown) => log("cover failed to load:", String(err)));
 }
 
 /** 测试钩子:盖层还在不在。 */

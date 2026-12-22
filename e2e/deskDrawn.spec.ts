@@ -8,7 +8,7 @@
 
 import { expect, test } from "@playwright/test";
 
-import { launch, startOrigins, type Launched, type Origins } from "./fixtures";
+import { launch, startOrigins, windowPages, type Launched, type Origins } from "./fixtures";
 
 let origins: Origins;
 let l: Launched;
@@ -81,7 +81,7 @@ test("the main page opens the Desk's window itself and draws in it; a second ope
   });
   expect(again).toBe(true);
   expect(await l.page.evaluate(() => window.__desk?.document.getElementById("desk")?.textContent)).toBe("drawn");
-  expect(l.app.windows().length).toBeLessThanOrEqual(2);
+  expect(windowPages(l.app).length).toBeLessThanOrEqual(2);
 });
 
 test("an agent's tab brings it up without the keyboard (`reveal`), and only if it was out of sight", async () => {
@@ -154,7 +154,7 @@ test("made ahead it stays out of sight; closed it is put away, kept, and comes b
   expect(await l.page.evaluate(() => window.__desk?.closed)).toBe(false);
   // Only one, still: another open under the name doesn't make a second.
   await l.page.evaluate(() => window.open("https://example.com/", "mafold-desk"));
-  expect(l.app.windows().length).toBeLessThanOrEqual(2);
+  expect(windowPages(l.app).length).toBeLessThanOrEqual(2);
 });
 
 test("a site on a tab there is a <webview> of its document", async () => {

@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { apiFrame, launch, startOrigins, type Launched, type Origins } from "./fixtures";
+import { apiFrame, launch, startOrigins, windowPages, type Launched, type Origins } from "./fixtures";
 
 const CONV = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
@@ -54,10 +54,11 @@ test("the web origin's page gets the bridge, with its capabilities", async () =>
   });
   expect(host?.kind).toBe("desktop");
   expect(host?.caps).toEqual(expect.arrayContaining(["badge", "notify", "navigate", "commands", "oauth-external"]));
-  // The page draws the window's lights on macOS only — and there, in the phone
-  // layout, the shell's own title bar holds them; elsewhere the frame is the system's.
-  expect(host?.caps.includes("window-controls")).toBe(process.platform === "darwin");
-  expect(host?.caps.includes("window-titlebar")).toBe(process.platform === "darwin");
+  // The page draws the window's lights on macOS and Windows — and there, in the
+  // phone layout, the shell's own title bar holds them; on Linux the frame is the system's.
+  const own = process.platform === "darwin" || process.platform === "win32";
+  expect(host?.caps.includes("window-controls")).toBe(own);
+  expect(host?.caps.includes("window-titlebar")).toBe(own);
   expect(host?.version).toMatch(/^\d+\.\d+\.\d+/);
 });
 
@@ -114,7 +115,7 @@ test("leaving the web origin goes to the system browser; the window stays", asyn
   await l.page.waitForTimeout(1100); // external opens are limited to one a second
   await l.page.evaluate((u) => window.open(u), "https://example.com/opened");
   await expect.poll(() => l.external().join("\n")).toContain("https://example.com/opened");
-  expect(l.app.windows()).toHaveLength(1);
+  expect(windowPages(l.app)).toHaveLength(1);
 });
 
 test("an api download lands in Downloads, and a second one does not overwrite it", async () => {

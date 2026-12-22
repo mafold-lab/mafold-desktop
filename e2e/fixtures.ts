@@ -363,13 +363,19 @@ export async function start(web: string, api: string, extraEnv: Record<string, s
   };
 }
 
+/** Windows: the lights the shell draws itself (src/main/shellLights.ts) are a page
+ *  of their own, up for as long as the app's page draws none — these fixtures
+ *  never do. Not a window, nor the loading picture: tests that count or wait look
+ *  past it. Its links' address tells it (shellLightsPlan.ts). */
+export const windowPages = (app: ElectronApplication): Page[] => app.windows().filter((p) => !p.url().includes("window-lights.invalid"));
+
 /** 等主窗口的加载画面撤掉(cover.ts:网页 DOM 好了再等一帧;兜底 20 秒)。它在的时候
  *  `app.windows()` 里多一张 data: 页,数「别的窗口」的用例会把它当成别的窗口,
  *  撤的时候它一关,用例就是「Target page… has been closed」(macOS CI 12-02,
  *  deskWindow.spec)。撤不掉不算失败:有的用例本来就不等页面好。 */
 async function coverGone(app: ElectronApplication, main: Page, timeoutMs = 25_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  const covering = () => app.windows().some((p) => p !== main && (p.url() === "" || p.url() === "about:blank" || p.url().startsWith("data:")));
+  const covering = () => windowPages(app).some((p) => p !== main && (p.url() === "" || p.url() === "about:blank" || p.url().startsWith("data:")));
   while (covering() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
 }
 

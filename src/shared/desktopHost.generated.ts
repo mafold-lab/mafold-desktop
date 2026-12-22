@@ -78,17 +78,18 @@ export const HOST_CAPS = [
   // `up --adopt`), after the person agrees in a native dialog naming the bots
   // it restarts; counted once this computer's status reads back as the shell's.
   "adopt",
-  // `window-controls` (macOS) — the window has no title bar; the page draws the
+  // `window-controls` (macOS; Windows from ops 12-21) — the window has no title bar; the page draws the
   // close / minimise / zoom lights itself (`setWindowControls`, `windowControl`)
-  // where mafold-mac drew them, and hears `on("window")` for full screen.
+  // where mafold-mac drew them, and hears `on("window")` for full screen (macOS:
+  // Windows' full screen reveals nothing of the system's, so there they stay).
   "window-controls",
   // `window-arrange` (macOS) — the green light does what the system's does:
   // full screen on a click, zoom with ⌥, and the move-and-resize menu on hover
   // (`windowControl` "fullscreen" / "fill" / "center" / "tile-left" / "tile-right").
   // Without it the page's green light is the original zoom and nothing else.
   "window-arrange",
-  // `window-titlebar` (macOS) — in the phone layout the shell draws a title bar
-  // of its own above the page (the system's lights and the window's title) and
+  // `window-titlebar` (macOS, Windows) — in the phone layout the shell draws a title bar
+  // of its own above the page (the lights and the window's title) and
   // the page draws no lights: it says which layout it is in (`setWindowLayout`)
   // before it says whether it draws them, and the window goes down to phone
   // width once it has. Without it the page draws its lights at every width.
@@ -268,6 +269,12 @@ export const HOST_CAPS = [
   // file?"). By the same token as `show`; never a file that would run as a
   // program (`opensAsProgram`) — the shell refuses those whatever the page asks.
   "open-files",
+  // `site-downloads` — what a site on a tab downloads is told to the page as
+  // it goes (`on("site-download")`, SiteDownload): its name, how far, and once
+  // it is in the token `downloads.show`, `open` and `saveAs` take.
+  // `downloads.cancel` stops one, `downloads.retry` tries a failed one again.
+  // Never the link or the path.
+  "site-downloads",
   // `update` — the shell's own new version: `on("update")` (checking,
   // downloading, ready, error) and `update` (restart into it, check now). Only
   // the shell has a version to install: the page updates by being the live site.
@@ -504,7 +511,25 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app" | "site-download";
+
+/** A site tab's download as it stands (`site-downloads`). */
+export interface SiteDownload {
+  id: string;
+  name: string;
+  mime: string;
+  /** `cancelled`: by the person; there is nothing to show. */
+  state: "running" | "done" | "failed" | "cancelled";
+  received: number;
+  /** 0: the site didn't say. */
+  total: number;
+  /** From an incognito tab: only those tabs show it. */
+  incognito?: true;
+  /** `failed` only: `downloads.retry` can try it again. */
+  retry?: true;
+  /** `done` only: what names the file from here. */
+  token?: string;
+}
 
 /** A box in the page, CSS px from the top-left of its viewport (`chat-window-fold`). */
 export interface PageRect {
@@ -1399,6 +1424,8 @@ export interface MafoldHost {
   /** `browser-runs`: see `BrowserRunsEvent`. Listening opens the door to
    *  agents' programs; when nobody listens, it closes and every run stops. */
   on(ev: "browser-runs", cb: (e: BrowserRunsEvent) => void): () => void;
+  /** `site-downloads`: a site tab's download began, moved or ended. */
+  on(ev: "site-download", cb: (d: SiteDownload) => void): () => void;
   /** `chat-window-fold`: the conversations in windows of their own. */
   on(ev: "chat-windows", cb: (convIds: string[]) => void): () => void;
   /** `chat-window-fold`: a window is coming back; answer `foldChatWindowTo`. */
@@ -1524,6 +1551,10 @@ export interface MafoldHost {
     /** `open-files` only: open it in the program the system opens its kind
      *  with (`with`: after asking which). */
     open?(token: string, how?: "default" | "with"): Promise<OpenFileResult>;
+    /** `site-downloads` only: stop one that is coming in. */
+    cancel?(id: string): void;
+    /** `site-downloads` only: try a failed one again, in the same row. */
+    retry?(id: string): Promise<boolean>;
   };
   /** `notify-settings` only — check the cap; an older shell has no such object. */
   notifications?: {
@@ -1718,6 +1749,8 @@ export const IPC = {
   downloadsShow: "mafold-host:downloads-show",
   downloadsSaveAs: "mafold-host:downloads-save-as",
   downloadsOpen: "mafold-host:downloads-open",
+  downloadsCancel: "mafold-host:downloads-cancel",
+  downloadsRetry: "mafold-host:downloads-retry",
   processMetrics: "mafold-host:process-metrics",
   processHistory: "mafold-host:process-history",
   perfLogSet: "mafold-host:perf-log-set",

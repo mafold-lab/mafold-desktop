@@ -6,7 +6,7 @@
 import { copyFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { app, dialog, ipcMain, nativeTheme, screen, shell as electronShell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
-import { arrangedBounds } from "./chrome";
+import { ownChrome } from "./chrome";
 
 import { saveAppearance } from "./appearance";
 import { shareInboxDir, takeShare } from "./shareInbox";
@@ -16,7 +16,10 @@ import { notifyPermission, openNotifySettings, showNotification, testNotificatio
 import { originOf } from "./policy";
 import { readProcessRows } from "./processMetrics";
 import { isSavedToken } from "./savedFiles";
+import { isSiteDownloadId } from "./siteDownloads";
 import type { Shell } from "./shell";
+import { showWindowButtons } from "./shellLights";
+import { actOnWindow } from "./windowActions";
 import { SiteFreezes } from "./siteFreeze";
 import { SiteRests } from "./siteRest";
 import { clearSiteData } from "./sites";
@@ -276,6 +279,12 @@ export function registerBridge(
   );
 
 
+  // A site tab's download (cap `site-downloads`, siteDownloads.ts).
+  on(IPC.downloadsCancel, (_e, id) => {
+    if (isSiteDownloadId(id)) shell.siteDownloads.cancel(id);
+  });
+  handle<boolean>(IPC.downloadsRetry, (id) => isSiteDownloadId(id) && shell.siteDownloads.retry(id), false);
+
   // An agent's browser program (browserRuns/): the page answers the shell's
   // asks for tabs, and has the person's Stop, Take over and Hand back. The
   // shell checks each tab it is handed itself (tabs.ts).
@@ -445,9 +454,10 @@ export function registerBridge(
     saveAppearance(app.getPath("userData"), m);
   });
 
-  // The window's lights, drawn by the page (chrome.ts). macOS only: elsewhere
-  // the cap is not offered and these are never sent.
-  if (os === "macos") {
+  // The window's lights, drawn by the page (chrome.ts), on macOS and Windows:
+  // elsewhere the cap is not offered and these are never sent. The corners'
+  // are macOS's (`capsFor`): no window on Windows is cut.
+  if (ownChrome(os)) {
     // A conversation's own window draws them too (chatWindows.ts), and the
     // Desk's (deskWindow.ts): its page speaks for that window, and the main
     // window's for the main one.
@@ -458,7 +468,7 @@ export function registerBridge(
       const w = windowFor(e);
       if (!w || w.isDestroyed()) return;
       if (w === shell.window) shell.frame?.pageDrawsLights(drawn);
-      w.setWindowButtonVisibility(!drawn);
+      showWindowButtons(w, os, !drawn);
     });
     // `window-titlebar`: which layout the page is in — the shell's title bar
     // shows in the phone one (frame.ts). Sent before `setWindowControls`.
@@ -485,25 +495,7 @@ export function registerBridge(
     ipcMain.on(IPC.windowControl, (e, action) => {
       const w = windowFor(e);
       const a = readWindowAction(action);
-      if (!w || !a) return;
-      // close hides the main window (window.ts), like the system's own button,
-      // and closes a conversation's own. zoom = fill the
-      // screen and back (the page sends it for ⌥-click, as macOS does);
-      // fullscreen = the green light's plain click.
-      if (a === "close") w.close();
-      else if (a === "minimize") w.minimize();
-      else if (a === "zoom") {
-        if (w.isMaximized()) w.unmaximize();
-        else w.maximize();
-      } else if (a === "fullscreen") w.setFullScreen(!w.isFullScreen());
-      else {
-        // The move-and-resize menu: out of full screen / zoom first, so the
-        // window lands where asked instead of springing back on the next toggle.
-        if (w.isFullScreen()) return;
-        if (w.isMaximized()) w.unmaximize();
-        const area = screen.getDisplayMatching(w.getBounds()).workArea;
-        w.setBounds(arrangedBounds(a, area, w.getBounds()), true);
-      }
+      if (w && a) actOnWindow(w, a);
     });
   }
 

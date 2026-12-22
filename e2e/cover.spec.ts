@@ -16,7 +16,7 @@ import { expect, test, type ElectronApplication } from "@playwright/test";
 import { APP_GROUND } from "../src/shared/appGround.generated";
 import { loadingFrame } from "../src/shared/loadingFrame.generated";
 import { LOADING_ICON_URI } from "../src/shared/loadingIcon.generated";
-import { launch, mainPage, start, startOrigins, type Origins } from "./fixtures";
+import { launch, mainPage, start, startOrigins, windowPages, type Origins } from "./fixtures";
 
 const HIDDEN_ARG = "--hidden"; // autostart.ts(它 import electron,这里加载不了)
 
@@ -42,6 +42,10 @@ const coverFit = (app: ElectronApplication) =>
 
 const contentSize = (app: ElectronApplication) => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getContentSize());
 
+/** Windows: while the page draws none, the shell's own lights are a view of
+ *  their own over it (src/main/shellLights.ts) — counted in none of these. */
+const windowsOf = (app: ElectronApplication) => windowPages(app).length;
+
 /** 主窗口上除了页面那层,还挂着几层子视图。主窗口是 BaseWindow,页面是它根视图底下的一层
  *  (window.ts,不算;这些测试的窗口是宽的,没有 macOS 手机布局的标题栏那层 —— frame.ts),
  *  盖层是挂在上面的唯一一层:盖着是 1,撤了是 0。coverUp() 只是壳自己记的账(撤的第一步就清),
@@ -50,7 +54,7 @@ const coverViews = (app: ElectronApplication) =>
   app.evaluate(({ BaseWindow }) => {
     const w = BaseWindow.getAllWindows()[0];
     const page = (globalThis as unknown as { __mafoldTest: { page(): Electron.WebContents } }).__mafoldTest.page();
-    return w.contentView.children.filter((v) => (v as Electron.WebContentsView).webContents !== page).length;
+    return w.contentView.children.filter((v) => (v as Electron.WebContentsView).webContents !== page && !(v as Electron.WebContentsView).webContents.getURL().includes("window-lights.invalid")).length;
   });
 
 /** 键盘焦点在哪:窗口本身、主窗口的页面、盖层(没有盖层时 null)。 */
@@ -63,7 +67,7 @@ const focus = (app: ElectronApplication) =>
 
 /** 壳里现在所有 web contents 的地址(data: 的只留开头)。 */
 const contents = (app: ElectronApplication) =>
-  app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => (w.getURL().startsWith("data:") ? "data:…" : w.getURL())));
+  app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => !w.getURL().includes("window-lights.invalid")).map((w) => (w.getURL().startsWith("data:") ? "data:…" : w.getURL())));
 
 /** 盖层装的那份文档:它的 data: URL 解出来;没有盖层就是 null。 */
 const coverDocument = async (app: ElectronApplication): Promise<string | null> => {
@@ -209,7 +213,7 @@ test("页面还在路上:窗口当场出来,盖着网页第一帧那一张;页�
   await expect.poll(() => state(s.app)).toEqual({ shown: true, cover: false });
   await expect.poll(() => coverViews(s.app)).toBe(0);
   await expect.poll(() => contents(s.app)).toEqual([`${origins.web}${path}`]);
-  await expect.poll(() => s.app.windows().length).toBe(1);
+  await expect.poll(() => windowsOf(s.app)).toBe(1);
   await expect.poll(() => focus(s.app)).toEqual({ window: true, page: true, cover: null });
   // 拍的是主窗口的页面自己(盖层那一层本来就拍不进去),给人看页面到了是什么样。
   await page.screenshot({ path: test.info().outputPath("cover-after.png") });
@@ -225,7 +229,7 @@ test("页面当场就到:盖层随即撤掉,只剩一个窗口、一条后退记
   await expect.poll(() => state(l.app)).toEqual({ shown: true, cover: false });
   await expect.poll(() => coverViews(l.app)).toBe(0);
   await expect.poll(() => contents(l.app)).toEqual([`${origins.web}/app`]);
-  await expect.poll(() => l.app.windows().length).toBe(1);
+  await expect.poll(() => windowsOf(l.app)).toBe(1);
   expect(await history(l.app)).toEqual({ length: 1, back: false });
 });
 
