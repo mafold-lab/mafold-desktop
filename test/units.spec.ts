@@ -5,7 +5,7 @@ import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
 import { readSavedAppearance, saveAppearance } from "../src/main/appearance";
-import { readCornerShadow, readSavedCorners, readWindowCorners, saveWindowCorners, shapeSafe, windowCut } from "../src/main/windowCorners";
+import { cutFor, readCornerShadow, readSavedCorners, readWindowCorners, saveWindowCorners, shapeSafe, windowCut } from "../src/main/windowCorners";
 import { resolveConfig, PRODUCTION } from "../src/main/config";
 import { Strings } from "../src/main/i18n";
 import { clip, RateLimit, RecentActs, uniqueName } from "../src/main/limits";
@@ -280,6 +280,9 @@ describe("the window's corners kept across launches", () => {
   it("a cut that won't load is no cut, so the window is an ordinary one", () => {
     expect(windowCut(saved(true, false), "26.2.0", "0.1.31")).toBeNull();
     expect(windowCut(saved(true, true), "26.2.0", "0.1.31")).toBeNull();
+    // Windows' cut takes no flag, and is an ordinary window without its module; Linux has none.
+    expect(cutFor("windows", saved(false, false), "0.1.31")).toBeNull();
+    expect(cutFor("linux", saved(true, true), "0.1.31")).toBeNull();
   });
 });
 
@@ -377,6 +380,13 @@ describe("window chrome (macOS)", () => {
     ] as const) {
       expect(framePlan(at, size).corner, JSON.stringify(at)).toBe(0);
     }
+  });
+  it("on Windows the phone layout has a corner of its own: a cut window has none of the system's (ops 12-22)", () => {
+    const size = { width: 390, height: 700 };
+    expect(framePlan({ layout: "phone", fullscreen: false, corners: true, phoneCorner: 16 }, size).corner).toBe(16);
+    expect(framePlan({ layout: "phone", fullscreen: true, corners: true, phoneCorner: 16, barStays: true }, size).corner).toBe(0);
+    expect(framePlan({ layout: "phone", fullscreen: false, corners: false, phoneCorner: 16 }, size).corner).toBe(0);
+    expect(framePlan({ layout: "wide", fullscreen: false, corners: true, phoneCorner: 16 }, size).corner).toBe(WINDOW_CORNER);
   });
   it("takes the corner the page asks for over the list's, only where it cuts one (the tabs' 10, ops 12-21)", () => {
     const size = { width: 1440, height: 900 };

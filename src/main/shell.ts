@@ -75,6 +75,8 @@ export class Shell {
    *  sends itself to `tg:`), never a tab or a popup (openApp.ts). */
   readonly siteLoads = new RecentActs<WebContents>(5000);
   private externalLimit = new RateLimit(1000);
+  /** ⌘W in the main window closes the page's open tab (`close-tab-key`). */
+  closeTabKey = false;
   private subscribed = new Set<HostEventName>();
   private queuedNavigate: string | null = null;
   private leaving = false;
@@ -180,6 +182,7 @@ export class Shell {
   resetSubscriptions(): void {
     const had = [...this.subscribed];
     this.subscribed.clear();
+    this.closeTabKey = false;
     this.leaving = false;
     for (const name of had) this.unsubscribed(name);
   }

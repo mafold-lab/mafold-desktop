@@ -423,6 +423,7 @@ if (webOrigin && window.location.origin === webOrigin) {
     windowControl: (action: WindowAction) => ipcRenderer.send(IPC.windowControl, action),
     setWindowLayout: (layout: WindowLayout) => ipcRenderer.send(IPC.setWindowLayout, layout),
     setWindowCorners: (on: boolean, shadow?: boolean) => ipcRenderer.send(IPC.setWindowCorners, on, shadow === true),
+    setCloseTabKey: (on: boolean) => ipcRenderer.send(IPC.setCloseTabKey, on),
     setWindowCorner: (radius: number | WindowCorners | null) => ipcRenderer.send(IPC.setWindowCorner, radius),
     daemon: {
       status: (): Promise<DaemonStatus> => ipcRenderer.invoke(IPC.daemonStatus),

@@ -23,7 +23,7 @@ import { slotNoDragCss } from "./shellLightsPlan";
 import { WindowFrame } from "./frame";
 import { closePage } from "./pageClose";
 import { restoreZoom, zoomOnWheel } from "./pageZoom";
-import { CLEAR, readWindowCorners, windowCut } from "./windowCorners";
+import { CLEAR, cutFor } from "./windowCorners";
 import { APP_GROUND } from "../shared/appGround.generated";
 
 export const offlineUrl = () => pathToFileURL(staticPath("offline.html")).href;
@@ -89,7 +89,7 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
   const placed = fit(saved, screen.getAllDisplays().map((d) => d.workArea), min);
   const mac = opts.os === "macos";
   const userData = app.getPath("userData");
-  const cut = mac && readWindowCorners(userData) ? windowCut(userData, process.getSystemVersion(), shell.version) : null;
+  const cut = cutFor(opts.os, userData, shell.version);
 
   const win = new BaseWindow({
     ...(placed ? { x: placed.x, y: placed.y, width: placed.width, height: placed.height } : DEFAULT_SIZE),

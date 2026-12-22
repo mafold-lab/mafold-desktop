@@ -126,6 +126,10 @@ export function registerBridge(
     else if (fromDesk(shell, e)) shell.desk?.unsubscribe(n);
   });
 
+  // `close-tab-key`: ⌘W is the page's open tab's while it has one on screen.
+  on(IPC.setCloseTabKey, (_e, tab) => {
+    if (typeof tab === "boolean") shell.closeTabKey = tab;
+  });
   on(IPC.setUnread, (_e, v) => {
     const u = readUnread(v);
     // The page can send this on every change to its conversation list — a bot

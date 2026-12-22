@@ -303,6 +303,11 @@ export const HOST_CAPS = [
   // flag `nightlyUpdates` is signed in on the page (ops 12-22): the page says
   // which lane (`update.setLane`), the shell keeps it across launches.
   "update-lane",
+  // `close-tab-key` — ⌘W (Ctrl+W) pressed anywhere in the main window, an
+  // app's frame included, comes as the command `close-tab` while the page has a
+  // tab on screen (`setCloseTabKey(true)`), instead of closing the window (ops
+  // 12-22). A new document starts from false.
+  "close-tab-key",
   // `process-metrics` — Settings ▸ Performance (flag perfPanel, ops 12-07)
   // shows what each of the app's processes costs: `processMetrics()` answers
   // with one `ProcessRow` per process the shell has (its own, the GPU's, a
@@ -1518,6 +1523,8 @@ export interface MafoldHost {
    *  method. Null ⇒ the window's own corner again. Corners of their own need
    *  desktop 0.1.35; an older shell takes them as null. */
   setWindowCorner?(radius: number | WindowCorners | null): void;
+  /** `close-tab-key` only — check the cap; an older shell has no such method. */
+  setCloseTabKey?(on: boolean): void;
   /** `site-tabs` only — check the cap; an older shell has no such method.
    *  Everything sites stored here, and what they were allowed. */
   clearSiteData?(): Promise<boolean>;
@@ -1802,6 +1809,7 @@ export const IPC = {
   setWindowLayout: "mafold-host:set-window-layout",
   setWindowCorners: "mafold-host:set-window-corners",
   setWindowCorner: "mafold-host:set-window-corner",
+  setCloseTabKey: "mafold-host:set-close-tab-key",
   updateState: "mafold-host:update-state",
   updateInstall: "mafold-host:update-install",
   updateCheck: "mafold-host:update-check",

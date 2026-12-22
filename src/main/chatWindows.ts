@@ -34,7 +34,7 @@ import { relaunchUrl } from "./relaunch";
 import { guardMainNavigation } from "./security";
 import type { Shell } from "./shell";
 import { offlinePage, offlineUrl, ground, pageWebPreferences } from "./window";
-import { CLEAR, readWindowCorners, windowCut, type WindowCut } from "./windowCorners";
+import { CLEAR, cutFor, readWindowCorners, type WindowCut } from "./windowCorners";
 import { fit, MIN_SIZE, type Bounds } from "./windowState";
 import { ALL_CHANNEL, CHAT_WINDOW_CAPS, IPC, WINDOW_CORNER, type PageRect } from "../shared/desktopHost.generated";
 
@@ -116,9 +116,10 @@ export class ChatWindows {
 
   private flight(key: string, f: Pick<Flight, "from" | "to" | "kind">): Flight {
     const cut = (this.cornersOf.get(key) ?? 0) > 0;
-    const windowRadius = cut ? CUT_RADIUS : SYSTEM_RADIUS;
+    const mac = this.os === "macos";
+    const windowRadius = !cut ? SYSTEM_RADIUS : mac ? CUT_RADIUS : WINDOW_CORNER;
     const fold = f.kind === "fold";
-    return { ...f, ms: fold ? FOLD_MS : GROW_MS, fromRadius: fold ? windowRadius : ROW_RADIUS, toRadius: fold ? ROW_RADIUS : windowRadius, ground: ground(), squircle: cut };
+    return { ...f, ms: fold ? FOLD_MS : GROW_MS, fromRadius: fold ? windowRadius : ROW_RADIUS, toRadius: fold ? ROW_RADIUS : windowRadius, ground: ground(), squircle: cut && mac };
   }
 
   ids(): string[] {
@@ -134,8 +135,8 @@ export class ChatWindows {
    *  reaches a new one at once, one that exists stays what it was made. */
   private cutFor(): WindowCut | null {
     const userData = app.getPath("userData");
-    if (this.os !== "macos" || !readWindowCorners(userData)) return null;
-    if (this.cutter === undefined) this.cutter = windowCut(userData, process.getSystemVersion(), this.shell.version);
+    if (this.os === "macos" && !readWindowCorners(userData)) return null;
+    if (this.cutter === undefined) this.cutter = cutFor(this.os, userData, this.shell.version);
     return this.cutter;
   }
 
@@ -326,8 +327,6 @@ export class ChatWindows {
       if (!cut || win.isDestroyed() || this.cornersOf.get(key) === radius) return;
       this.cornersOf.set(key, radius);
       cut(win, radius);
-      // The system's shadow is the window's shape, read once until it's told.
-      win.invalidateShadow();
     };
     corner(WINDOW_CORNER);
 

@@ -17,7 +17,11 @@ import { launch, startOrigins, type Launched, type Origins } from "./fixtures";
 type Scheme = "light" | "dark";
 
 const windowGround = (l: Launched) =>
-  l.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getBackgroundColor().toLowerCase());
+  l.app.evaluate(({ BaseWindow }) => {
+    // Cut (Windows, windowCorners.ts) the window is see-through: the ground is the frame's, under the page.
+    const under = (globalThis as unknown as { __mafoldTest: { ground(): string } }).__mafoldTest.ground();
+    return (process.platform === "win32" ? under : BaseWindow.getAllWindows()[0].getBackgroundColor()).toLowerCase();
+  });
 /** The appearance the shell is in: the system's until the app picks one. */
 const scheme = (l: Launched) => l.app.evaluate(({ nativeTheme }): Scheme => (nativeTheme.shouldUseDarkColors ? "dark" : "light"));
 const ground = (s: Scheme) => APP_GROUND[s].toLowerCase();

@@ -24,7 +24,8 @@ await build({ ...common, entryPoints: ["src/preload/site.ts"], outfile: "dist/pr
 // The page an agent's program runs in (src/main/browserRuns/runner.ts).
 await build({ ...common, entryPoints: ["src/preload/runner.ts"], outfile: "dist/preload/runner.js" });
 
-// The window's corner cut, macOS's alone (windowCorners.ts).
+// The window's own corners (windowCorners.ts).
+if (process.platform === "win32") await import("./build-window-shape.mjs");
 if (process.platform === "darwin") {
   const here = dirname(fileURLToPath(import.meta.url));
   execFileSync("bash", [join(here, "build-window-cut.sh")], { stdio: "inherit" });

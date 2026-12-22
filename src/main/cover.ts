@@ -22,6 +22,7 @@ import { nativeTheme, WebContentsView, type BaseWindow, type Rectangle, type Web
 
 import { coverLift, coverUrl, type CoverAt, type CoverLift } from "./coverPlan";
 import { log } from "./log";
+import { roundViews } from "./windowCorners";
 import { APP_GROUND } from "../shared/appGround.generated";
 
 /** 现在盖着的那一层(只有一个主窗口)。 */
@@ -60,6 +61,7 @@ export function raiseCover(
   };
   fit();
   win.contentView.addChildView(view);
+  roundViews(win);
   const unfollow = opts.frame.follow(fit);
   // 深浅色换了:底色跟着(页面自己的跟着 prefers-color-scheme)。
   const reground = () => view.setBackgroundColor(opts.ground());

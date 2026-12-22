@@ -247,7 +247,8 @@ test("开机在托盘里起(--hidden):窗口不出来,盖层照样盖着,页面�
   const s = await start(origins.web, origins.api, { MAFOLD_DESKTOP_START_PATH: "/app?slow=3000" }, [HIDDEN_ARG]);
   app = s.app;
   await expect.poll(() => state(s.app)).toEqual({ shown: false, cover: true });
-  expect(await coverViews(s.app)).toBe(1);
+  // Polled: on Windows the shell's lights are a view too, told apart by an address it has only once it has loaded.
+  await expect.poll(() => coverViews(s.app)).toBe(1);
   const page = await mainPage(s.app);
   await page.waitForSelector("#h");
   await expect.poll(() => state(s.app)).toEqual({ shown: false, cover: false });

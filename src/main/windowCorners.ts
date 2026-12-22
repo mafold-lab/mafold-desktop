@@ -24,15 +24,25 @@
 // (`shapeSafe`), and a launch that dies while shaping makes the next one of
 // its version cut only (`window-corners-trial.json`).
 //
+// Windows (ops 12-22 「A · 跟 Mac 一样」): the same corner on a see-through
+// window too, always, no flag: Windows' own is 8, square on Windows 10, and
+// takes no other size. There the content is cut (`setBorderRadius`: the list's
+// frame is a circle on Windows, so this is one as well) and native/windowShape.c
+// gives the window back what being see-through costs it: shadow, snapping,
+// maximizing, the resize border. Maximized, snapped or full screen it is
+// square, as Windows' own windows are. A launch that dies making one makes the
+// next of its version an ordinary window, as on macOS.
+//
 // Pure except for the file reads/writes and the native module at the edges,
 // like appearance.ts. Both ends of the file hand over the userData directory.
 
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { BaseWindow } from "electron";
+import { screen, type BaseWindow, type View } from "electron";
 
 import type { WindowCorners } from "../shared/desktopHost.generated";
 
+import type { Os } from "./chrome";
 import { log } from "./log";
 
 /** In userData, beside window-state.json. */
@@ -151,6 +161,15 @@ function loadNative(): Native | null {
 export function windowCut(dir: string, system: string, version: string): WindowCut | null {
   const loaded = loadNative();
   if (!loaded) return null;
+  const mac = macCut(loaded, dir, system, version);
+  return (win, corner) => {
+    mac(win, corner);
+    // The system's shadow is the window's shape, read once until it's told.
+    win.invalidateShadow();
+  };
+}
+
+function macCut(loaded: Native, dir: string, system: string, version: string): WindowCut {
   const { cut, shape } = loaded;
   const shaped = shape && readCornerShadow(dir, system, version) ? shape : null;
   const each = shaped && loaded.shapeEach ? loaded.shapeEach : null;
@@ -179,4 +198,112 @@ export function windowCut(dir: string, system: string, version: string): WindowC
     startTrial(dir, version);
     if (!shaped(handle, corner)) log("macOS did not take the window's corner");
   };
+}
+
+type WindowsNative = {
+  cut(handle: Buffer, corner: number): boolean;
+  /** 2 maximized, 1 snapped or full screen, 0 neither. */
+  flat(handle: Buffer): number;
+  zoom(handle: Buffer, on: number): boolean;
+  normal(handle: Buffer): [number, number, number, number] | false;
+};
+
+let windowsNative: WindowsNative | null | undefined;
+
+/** native/windowShape.node, loaded once: null if it won't. */
+function loadWindowsNative(): WindowsNative | null {
+  if (windowsNative !== undefined) return windowsNative;
+  const m = { exports: {} as Partial<WindowsNative> };
+  try {
+    process.dlopen(m, join(__dirname, "..", "native", "windowShape.node"));
+    const { cut, flat, zoom, normal } = m.exports;
+    if (!cut || !flat || !zoom || !normal) throw new Error("it has not all it should");
+    windowsNative = { cut, flat, zoom, normal };
+    log("the window's shape is loaded");
+  } catch (e) {
+    log("the window's shape did not load:", e);
+    windowsNative = null;
+  }
+  return windowsNative;
+}
+
+/** Windows' cut windows: how round each is drawn now. */
+const shaped = new WeakMap<BaseWindow, { asked: number; round(): void }>();
+const FLATTENS = ["resize", "move", "maximize", "unmaximize", "restore", "show", "enter-full-screen", "leave-full-screen"] as const;
+/** Windows says a window is snapped a moment after it moved it there. */
+const SNAP_SETTLES_MS = 120;
+
+function windowsCut(dir: string, version: string): WindowCut | null {
+  if (readTrial(dir) === version) {
+    log("the last launch died shaping its window: Windows' own corners");
+    return null;
+  }
+  const loaded = loadWindowsNative();
+  if (!loaded) return null;
+  return (win, corner) => {
+    const s = shaped.get(win) ?? shapeWindow(win, loaded, dir, version);
+    s.asked = typeof corner === "object" ? Math.min(corner.tl, corner.tr, corner.br, corner.bl) : corner;
+    if (!loaded.cut(win.getNativeWindowHandle(), s.asked)) log("the window did not take its shape");
+    s.round();
+  };
+}
+
+function shapeWindow(win: BaseWindow, native: WindowsNative, dir: string, version: string) {
+  startTrial(dir, version);
+  const handle = () => win.getNativeWindowHandle();
+  const drawn = new WeakMap<View, number>();
+  const draw = (v: View, r: number) => {
+    if ((drawn.get(v) ?? 0) === r) return;
+    drawn.set(v, r);
+    v.setBorderRadius(r);
+  };
+  const s = {
+    asked: 0,
+    // A radius cuts the view it is set on and none of those in it: the root,
+    // and each view that stands in one of the window's corners.
+    round: () => {
+      if (win.isDestroyed()) return;
+      const r = native.flat(handle()) ? 0 : s.asked;
+      const root = win.contentView;
+      const { width, height } = root.getBounds();
+      draw(root, r);
+      for (const v of root.children) {
+        const b = v.getBounds();
+        const [left, right, top, bottom] = [b.x <= 0, b.x + b.width >= width, b.y <= 0, b.y + b.height >= height];
+        draw(v, (left || right) && (top || bottom) ? r : 0);
+      }
+    },
+  };
+  shaped.set(win, s);
+  let later: NodeJS.Timeout | null = null;
+  const follow = () => {
+    s.round();
+    if (later) clearTimeout(later);
+    later = setTimeout(s.round, SNAP_SETTLES_MS);
+  };
+  for (const ev of FLATTENS) win.on(ev as "resize", follow);
+  win.once("closed", () => later && clearTimeout(later));
+  // Electron gives a see-through window the work area's size for maximized, and
+  // takes one of that size for it. Windows does it itself again, and knows.
+  win.maximize = () => void native.zoom(handle(), 1);
+  win.unmaximize = () => void native.zoom(handle(), 0);
+  win.isMaximized = () => native.flat(handle()) === 2;
+  win.getNormalBounds = () => {
+    if (!win.isMaximized() && !win.isMinimized()) return win.getBounds();
+    const r = native.normal(handle());
+    return r ? screen.screenToDipRect(null, { x: r[0], y: r[1], width: r[2], height: r[3] }) : win.getBounds();
+  };
+  return s;
+}
+
+/** A view was put in the window, or moved in it: round it too, where it stands
+ *  in a corner. */
+export const roundViews = (win: BaseWindow): void => shaped.get(win)?.round();
+
+/** What cuts this OS's windows, or null for ordinary ones: macOS with the flag
+ *  on, Windows always. A window is made see-through for it, so whoever makes
+ *  one asks first. */
+export function cutFor(os: Os, dir: string, version: string): WindowCut | null {
+  if (os === "macos") return readWindowCorners(dir) ? windowCut(dir, process.getSystemVersion(), version) : null;
+  return os === "windows" ? windowsCut(dir, version) : null;
 }

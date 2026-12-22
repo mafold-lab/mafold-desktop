@@ -46,6 +46,7 @@ import { join } from "node:path";
 import { app, BrowserWindow, nativeTheme, screen, type BrowserWindowConstructorOptions, type WebContents } from "electron";
 
 import { watchFocus } from "./deskDrag";
+import { closeTabOnKey } from "./sites";
 import { DESK_SIZE, DESK_WINDOW_FILE, DeskInbox, isKeptDesk, placeDesk, readDeskWindow, readOpenFeatures, writeDeskWindow } from "./deskWindowPlan";
 import { cascadedBounds } from "./chatWindowPlan";
 import { capsFor, NATIVE_TRAFFIC_POSITION, ownChrome } from "./chrome";
@@ -59,7 +60,7 @@ import { decideNavigation } from "./policy";
 import { guardMainNavigation, PARTITION } from "./security";
 import type { Shell } from "./shell";
 import { offlinePage, offlineUrl, ground, pageWebPreferences } from "./window";
-import { CLEAR, readWindowCorners, windowCut } from "./windowCorners";
+import { CLEAR, cutFor } from "./windowCorners";
 import { fit, MIN_SIZE, type Bounds } from "./windowState";
 import { DESK_FRAME, DESK_WINDOW_CAPS, IPC, WINDOW_CORNER, type DeskAction, type DeskEvent, type HostCommand, type HostEventName } from "../shared/desktopHost.generated";
 
@@ -252,6 +253,8 @@ export class DeskWindow {
     const page = win.webContents;
     const shell = this.shell;
     attachContextMenu(page, shell);
+    // It is nothing but tabs, so ⌘W is always a tab's.
+    closeTabOnKey(page, () => true, () => this.command("close-tab", page));
     // A tab held out of its window lands on the one used last (deskDrag.ts).
     watchFocus(win);
     // It is about:blank and stays so; a link pressed in it is a link, as on
@@ -397,7 +400,7 @@ export class DeskWindow {
   private options(place: Bounds): BrowserWindowConstructorOptions {
     const mac = this.os === "macos";
     // Cut as the main window is, when it is (window.ts, chatWindows.ts).
-    const cut = mac && readWindowCorners(app.getPath("userData"));
+    const cut = cutFor(this.os, app.getPath("userData"), this.shell.version);
     return {
       ...place,
       minWidth: MIN_SIZE.width,
@@ -495,8 +498,7 @@ export class DeskWindow {
   private dress(win: BrowserWindow, frame: string | null): void {
     const mac = this.os === "macos";
     const page = win.webContents;
-    const userData = app.getPath("userData");
-    const cut = mac && readWindowCorners(userData) ? windowCut(userData, process.getSystemVersion(), this.shell.version) : null;
+    const cut = cutFor(this.os, app.getPath("userData"), this.shell.version);
 
     const reground = () => {
       if (win.isDestroyed()) return;
@@ -506,18 +508,12 @@ export class DeskWindow {
     reground();
     nativeTheme.on("updated", reground);
     win.once("closed", () => nativeTheme.off("updated", reground));
-    if (cut) {
-      cut(win, WINDOW_CORNER);
-      win.invalidateShadow();
-    }
+    cut?.(win, WINDOW_CORNER);
     // Full screen takes the page's lights away, as in the main window. The
     // lights are macOS's; a drawn Desk's `desk-event` is told everywhere.
     const windowState = () => {
       const full = win.isFullScreen();
-      if (cut) {
-        cut(win, full ? 0 : WINDOW_CORNER);
-        win.invalidateShadow();
-      }
+      cut?.(win, full ? 0 : WINDOW_CORNER);
       const state = full ? "fullscreen" : "windowed";
       if (frame) {
         // Drawn: the page's lights go in full screen, the system's come.

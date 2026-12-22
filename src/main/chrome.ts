@@ -40,11 +40,14 @@ export const TITLE_BAR = { height: 32, lights: { x: 8, y: 8 } } as const;
 /** The windows of this OS have no title bar of the system's: the page draws the
  *  lights, and the shell's bar takes over from them in the phone layout. */
 export const ownChrome = (os: Os): boolean => os === "macos" || os === "windows";
+/** The corner in the phone layout on Windows, where a cut window has none of the
+ *  system's to leave it to: macOS's, about. */
+export const WINDOWS_PHONE_CORNER = 16;
 const OWN_CHROME: readonly HostCap[] = ["window-controls", "window-titlebar"];
 
 /** What this shell offers on this OS. The green light's arranging and the
  *  window's own corners are a macOS thing (on Windows it maximizes and
- *  restores, and the system rounds the window), and so are the share extension and bringing in the
+ *  restores, and the shell rounds the window by itself, windowCorners.ts), and so are the share extension and bringing in the
  *  logins of the Mac's Chrome and Safari (browserProfiles/: the Keychain, and
  *  where those browsers keep their files there). */
 const MAC_ONLY: readonly HostCap[] = ["window-arrange", "window-corners", "window-corner-now", "share-inbox", "browser-profiles", "site-profiles"];
@@ -66,10 +69,10 @@ export interface Point {
  *  mask a see-through window as they do any other, and full screen has none.
  *  `asked`: the corners the page asks for now (`window-corner-now`: the window
  *  in its tabs is the list's on the left and Dia's 10 on the right, ops 12-21),
- *  over the list's, where there is one. `barStays`: Windows' full screen has no
+ *  over the list's, where there is one. `phoneCorner`: the phone layout's own. `barStays`: Windows' full screen has no
  *  bar of its own on hover, so the shell's stays up in it. */
 export function framePlan(
-  at: { layout: "phone" | "wide"; fullscreen: boolean; corners?: boolean; asked?: number | WindowCorners | null; barStays?: boolean },
+  at: { layout: "phone" | "wide"; fullscreen: boolean; corners?: boolean; asked?: number | WindowCorners | null; barStays?: boolean; phoneCorner?: number },
   size: { width: number; height: number },
 ): { bar: boolean; page: Rect; lights: Point; corner: number | WindowCorners } {
   const bar = at.layout === "phone" && (!at.fullscreen || !!at.barStays);
@@ -78,7 +81,7 @@ export function framePlan(
     bar,
     page: { x: 0, y: top, width: size.width, height: Math.max(0, size.height - top) },
     lights: bar ? { ...TITLE_BAR.lights } : { ...NATIVE_TRAFFIC_POSITION },
-    corner: at.corners && at.layout === "wide" && !at.fullscreen ? (at.asked ?? WINDOW_CORNER) : 0,
+    corner: !at.corners || at.fullscreen ? 0 : at.layout === "wide" ? (at.asked ?? WINDOW_CORNER) : (at.phoneCorner ?? 0),
   };
 }
 

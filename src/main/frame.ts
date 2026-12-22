@@ -32,13 +32,13 @@
 // layout decides anything about the corners: the page, the bar (phone layout)
 // and the loading cover (cover.ts) stand in the one shape.
 
-import { nativeTheme, WebContentsView, type BaseWindow, type Rectangle, type View } from "electron";
+import { nativeTheme, View, WebContentsView, type BaseWindow, type Rectangle } from "electron";
 
-import { framePlan, TITLE_BAR, type Os, type Point } from "./chrome";
+import { framePlan, TITLE_BAR, WINDOWS_PHONE_CORNER, type Os, type Point } from "./chrome";
 import { log } from "./log";
 import { wireLights, type ShellLights } from "./shellLights";
 import { LIGHTS_CSS, lightsHtml, type LightLabels } from "./shellLightsPlan";
-import type { WindowCut } from "./windowCorners";
+import { roundViews, type WindowCut } from "./windowCorners";
 import { MAC_MIN_SIZE, MIN_SIZE } from "./windowState";
 import type { WindowCorners, WindowLayout } from "../shared/desktopHost.generated";
 
@@ -48,6 +48,8 @@ const LOOK = {
   light: { bar: "#FFFFFF", line: "#E6E6E6", title: "#595959" },
   dark: { bar: "#1E1E1E", line: "#232323", title: "#9A9A9A" },
 } as const;
+
+const barColour = () => (nativeTheme.shouldUseDarkColors ? LOOK.dark.bar : LOOK.light.bar);
 
 /** The title starts where the system's does: after the lights, 85pt in. */
 const TITLE_LEFT = 85;
@@ -90,6 +92,9 @@ export class WindowFrame {
   /** The page's own corners for now (`setCorner`); null ⇒ the list's. */
   private asked: number | WindowCorners | null = null;
   private bar: WebContentsView | null = null;
+  /** Windows, cut: behind the bar's lower half, whose lower corners are round
+   *  with its upper ones (a view has one radius). */
+  private barBack: View | null = null;
   /** The bar is in the window now (not just made: out of it, it is nowhere —
    *  a hidden view could still count as somewhere to drag the window from). */
   private barIn = false;
@@ -114,7 +119,7 @@ export class WindowFrame {
     private readonly page: WebContentsView,
     private readonly bars: boolean,
     narrow: boolean,
-    ground: string,
+    private ground: string,
     private readonly cut: WindowCut | null = null,
     private readonly os: Os = "macos",
     /** Windows: the lights in the slot while the page draws none, and their
@@ -145,6 +150,12 @@ export class WindowFrame {
    *  own; 0 is the system's. */
   get corners(): number | WindowCorners {
     return this.corner;
+  }
+
+  /** What's under the page: the window's own colour, unless it is cut and so
+   *  see-through (the tests look). */
+  get under(): string {
+    return this.ground;
   }
 
   /** `fn` after every layout (the cover follows the page). */
@@ -210,8 +221,10 @@ export class WindowFrame {
   /** Light or dark changed (window.ts, after the window's own ground): the
    *  root under the views, and the bar before its document repaints. */
   reground(ground: string): void {
+    this.ground = ground;
     this.root.setBackgroundColor(ground);
-    this.bar?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? LOOK.dark.bar : LOOK.light.bar);
+    this.bar?.setBackgroundColor(barColour());
+    this.barBack?.setBackgroundColor(barColour());
   }
 
   private apply = () => {
@@ -220,7 +233,7 @@ export class WindowFrame {
     const fullscreen = win.isFullScreen();
     const b = this.root.getBounds();
     const [width, height] = b.width > 0 && b.height > 0 ? [b.width, b.height] : win.getContentSize();
-    const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut, asked: this.asked, barStays: this.os === "windows" }, { width, height });
+    const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut, asked: this.asked, barStays: this.os === "windows", phoneCorner: this.os === "windows" ? WINDOWS_PHONE_CORNER : 0 }, { width, height });
     this.page.setBounds(plan.page);
     // Corners of their own are a shape at the window's size (windowCut.m
     // `shapeEach`): told again whenever the size changes.
@@ -229,8 +242,6 @@ export class WindowFrame {
       this.corner = plan.corner;
       this.cutSize = sized;
       this.cut(win, plan.corner);
-      // The system's shadow is the window's shape, read once until it's told.
-      win.invalidateShadow();
     }
     if (plan.bar) {
       const bar = this.bar ?? this.makeBar();
@@ -238,12 +249,20 @@ export class WindowFrame {
       // Above the page, under the loading cover if that is still up (it covers
       // the page's part only, cover.ts): added right after the page.
       if (!this.barIn) this.root.addChildView(bar, 1);
+      if (this.cut && this.os === "windows") {
+        this.barBack ??= new View();
+        this.barBack.setBackgroundColor(barColour());
+        this.barBack.setBounds({ x: 0, y: TITLE_BAR.height / 2, width, height: TITLE_BAR.height / 2 });
+        if (!this.barIn) this.root.addChildView(this.barBack, 1);
+      }
       this.barIn = true;
     } else if (this.bar && this.barIn) {
       this.root.removeChildView(this.bar);
+      if (this.barBack) this.root.removeChildView(this.barBack);
       this.barIn = false;
     }
     this.own?.lights.bar(plan.bar);
+    roundViews(win);
     // Full screen has the system's own bar (on hover), lights and all.
     if (this.os === "macos" && this.bars && !fullscreen && (this.lights?.x !== plan.lights.x || this.lights?.y !== plan.lights.y)) {
       this.lights = plan.lights;
@@ -265,7 +284,7 @@ export class WindowFrame {
       },
     });
     const wc = bar.webContents;
-    bar.setBackgroundColor(nativeTheme.shouldUseDarkColors ? LOOK.dark.bar : LOOK.light.bar);
+    bar.setBackgroundColor(barColour());
     // It goes nowhere, a press on its lights (Windows) works the window, and a
     // click on it never keeps the keyboard: that stays the page's.
     wireLights(wc, this.win, this.page.webContents);

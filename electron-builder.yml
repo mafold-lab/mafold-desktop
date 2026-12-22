@@ -24,7 +24,7 @@ files:
   - static/**
   - package.json
 
-# A native module (scripts/build-window-cut.sh): the system loads it, and signs
+# A native module (scripts/build-window-cut.sh, build-window-shape.mjs): the system loads it, and signs
 # off on it, from a real file, not from inside app.asar.
 asarUnpack:
   - dist/native/**

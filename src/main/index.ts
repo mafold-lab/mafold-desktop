@@ -40,7 +40,7 @@ import { enablePasskeys, guardAllContents, guardSession } from "./security";
 import { enableShareExtension } from "./shareExtension";
 import { Shell } from "./shell";
 import { shellLightsShown } from "./shellLights";
-import { guardSites } from "./sites";
+import { closeTabOnKey, guardSites } from "./sites";
 import { SavedFiles } from "./savedFiles";
 import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
 import { createTray, refreshTray, trayLabels } from "./tray";
@@ -185,6 +185,7 @@ if (!app.requestSingleInstanceLock()) {
     if (back) log("back where", back.from || "the last version", "left off");
     const { win, page } = createMainWindow(s, { startHidden: launchedAtLogin(os), os, url: relaunchUrl(cfg, back?.hash ?? null) });
     attachContextMenu(page, s);
+    closeTabOnKey(page, () => s.closeTabKey, () => s.emit("command", "close-tab"));
     const chats = new ChatWindows(s, os, userData);
     s.chats = chats;
     // The Desk's own window, when the page first hands it something.
@@ -330,6 +331,8 @@ if (!app.requestSingleInstanceLock()) {
         // 开窗时盖在上面的加载画面(cover.ts):还在不在、盖在哪。
         coverUp: () => coverUp(),
         coverBounds: () => coverBounds(),
+        // What's under the page: a cut Windows window has no colour of its own to read.
+        ground: () => s.frame?.under ?? null,
         // The window's frame (frame.ts): the phone layout's title bar up or not
         // (macOS), where the page is in the window, the window's minimum, where
         // the system's lights are.

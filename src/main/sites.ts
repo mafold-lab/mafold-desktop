@@ -187,6 +187,17 @@ function guardSite(contents: WebContents, shell: Shell): void {
   attachContextMenu(contents, shell);
 }
 
+/** ⌘W pressed in one of our own pages — or in a frame of it, whose keys the
+ *  page never hears — while `tab` says a tab is what it shows: `close`, before
+ *  the page and the menu's Close get it. Held down, it closes one. */
+export function closeTabOnKey(contents: WebContents, tab: () => boolean, close: () => void): void {
+  contents.on("before-input-event", (e, input) => {
+    if (siteShortcut(input, process.platform === "darwin") !== "close-tab" || !tab()) return;
+    e.preventDefault();
+    if (!input.isAutoRepeat) close();
+  });
+}
+
 function guardSiteSession(shell: Shell, partition: string, saved: SiteGrants): Session {
   const ses = electronSession.fromPartition(partition);
   sessionGrants.set(ses, saved);
