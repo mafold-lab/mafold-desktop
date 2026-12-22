@@ -611,12 +611,15 @@ export function registerBridge(
   handle<AdoptResult>(IPC.adopt, () => daemon.adopt(), { ok: false, error: "refused" });
 
   // The shell's own update (updater.ts): where it has got, restart into a ready
-  // one, and a check — at most one a minute reaches the feed; sooner, the
-  // answer is the state as it is.
+  // one, a check — at most one a minute reaches the feed; sooner, the answer
+  // is the state as it is — and which release lane it follows.
   const checks = new RateLimit(60_000);
   handle<HostUpdate | null>(IPC.updateState, () => updater.state(), null);
   handle<boolean>(IPC.updateInstall, () => updater.install(), false);
   handle<HostUpdate | null>(IPC.updateCheck, () => (checks.allow("check", Date.now()) ? updater.check() : updater.state()), null);
+  on(IPC.updateLane, (_e, lane) => {
+    if (lane === "nightly" || lane === "stable") updater.setLane(lane);
+  });
 
   // Expiry of abandoned authorizations, so a forgotten tab's promise settles.
   setInterval(() => shell.pending.sweep(Date.now()), 60_000).unref();

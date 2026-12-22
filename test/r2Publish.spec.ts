@@ -1,8 +1,8 @@
 // scripts/r2-publish.sh, run for real with `aws` stubbed on PATH: what a
-// release puts on cdn.mafold.com/desktop/stable/, in what order. The version
-// decides the line — X.Y.Z is everyone's, X.Y.Z-beta.N only the machines that
-// opted in (src/main/updateChannel.ts) — and a beta must never touch a file a
-// stable machine or the /download page reads.
+// release puts on cdn.mafold.com/desktop/stable/, in what order. Every release
+// lands on nightly (src/main/updateChannel.ts) and must never touch a file a
+// stable machine or the /download page reads: those move when the build is
+// promoted (mafold-api/src/desktop_lanes.rs).
 
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -95,7 +95,7 @@ const pairs = (us: Upload[]) => us.map((u) => [u.from, u.to.slice(PREFIX.length)
 const IMMUTABLE = "public, max-age=31536000, immutable";
 
 describe("publishing a release to the CDN", () => {
-  it("a stable release goes to everyone, and to the beta machines too", () => {
+  it("a release goes to nightly, keeps its own feeds, and touches nothing stable reads", () => {
     const { status, out, uploads } = publish(built("0.1.4"), "0.1.4");
     expect(status, out).toBe(0);
     for (const u of uploads) expect(u.to.startsWith(PREFIX), u.to).toBe(true);
@@ -103,23 +103,18 @@ describe("publishing a release to the CDN", () => {
     expect(got.slice(0, 10).sort()).toEqual(versioned("0.1.4").sort());
     for (const u of uploads.slice(0, 10)) expect(u.to).toBe(PREFIX + u.from);
     expect(uploads.slice(0, 10).every((u) => u.cache === IMMUTABLE)).toBe(true);
-    // What the download page links, each from its own build.
-    expect(pairs(uploads.slice(10, 13))).toEqual([
-      ["Mafold-0.1.4-arm64.dmg", FIXED[0]],
-      ["Mafold-0.1.4-x64.dmg", FIXED[1]],
-      ["Mafold-Setup-0.1.4.exe", FIXED[2]],
-    ]);
-    // The feeds last — an app must never be told about a file not there yet:
-    // each platform's stable feed under its own name, as always, then the very
-    // same files under the beta names.
-    expect(pairs(uploads.slice(13))).toEqual([
-      ...PLATFORMS.map((_, i) => [STABLE_FEEDS[i], STABLE_FEEDS[i]]),
+    // Its own feeds, kept for the promote, under the names the api copies
+    // from; nightly's last — an app must never be told about a file not there
+    // yet.
+    expect(pairs(uploads.slice(10))).toEqual([
+      ...PLATFORMS.map((_, i) => [STABLE_FEEDS[i], `builds/0.1.4/${STABLE_FEEDS[i]}`]),
       ...PLATFORMS.map((_, i) => [STABLE_FEEDS[i], BETA_FEEDS[i]]),
     ]);
     for (const u of uploads.slice(10)) expect(u.cache).toBe("no-cache");
+    for (const f of [...STABLE_FEEDS, ...FIXED]) expect(got).not.toContain(f);
   });
 
-  it("a beta goes only to the machines that opted in", () => {
+  it("a trial build goes to nightly too, and isn't kept", () => {
     const { status, out, uploads } = publish(built("0.1.4-beta.2"), "0.1.4-beta.2");
     expect(status, out).toBe(0);
     for (const u of uploads) expect(u.to.startsWith(PREFIX), u.to).toBe(true);

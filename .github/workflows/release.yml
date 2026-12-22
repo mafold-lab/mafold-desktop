@@ -11,14 +11,14 @@
 #   build-win  windows-latest: per-user NSIS installer, x64, NOT code-signed
 #              (owner, 2026-10-05) — SmartScreen asks on first run; updates
 #              are verified by the sha512 in latest.yml.
-#   publish    R2 (cdn.mafold.com/desktop/stable/, what the in-app updater and
-#              the download page read) + a GitHub Release here.
+#   publish    R2 (cdn.mafold.com/desktop/stable/) on the NIGHTLY lane + a
+#              GitHub prerelease here. Stable — everyone else's updates and the
+#              download page — moves when the build is promoted
+#              (dash.mafold.app ▸ Releases; scripts/r2-publish.sh says how).
 #
-# A `v<X.Y.Z>-beta.<N>` tag is a beta: the same build (electron-builder names
-# its feeds beta-mac.yml / beta.yml from the version), published by
-# scripts/r2-publish.sh to the machines that opted into beta only — never the
-# download page's files or the stable feeds — and released here as a
-# prerelease.
+# A `v<X.Y.Z>-beta.<N>` tag is a trial build for nightly alone
+# (electron-builder names its feeds beta-mac.yml / beta.yml from the version):
+# it can't be promoted.
 #
 # Secrets on THIS repo:
 #   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD        Developer ID Application (team UGZPUZZYDD)
@@ -270,15 +270,16 @@ jobs:
           HELD: ${{ steps.hold.outputs.held }}
         # A block scalar, not a plain one: the notes' "Download: https…" is a
         # `key: value` to YAML, and GitHub rejected the whole file over it.
-        # A beta is a prerelease: never this repo's "Latest".
+        # A prerelease: this repo's "Latest" is stable's build.
         run: |
           draft=""; [ "$HELD" = true ] && draft="--draft"
-          pre=""; notes="Mafold for macOS and Windows ${TAG#v}. Download: https://mafold.com/download"
-          case "$TAG" in *-beta.*)
-            pre="--prerelease"
-            notes="Mafold for macOS and Windows ${TAG#v}, a beta: it updates only the machines that opted in. The current release: https://mafold.com/download" ;;
-          esac
-          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "Mafold ${TAG#v}" $draft $pre --notes "$notes"
+          notes="Mafold for macOS and Windows ${TAG#v}, on nightly first. The current release: https://mafold.com/download"
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "Mafold ${TAG#v}" $draft --prerelease --notes "$notes"
+      - name: This repo's "Latest" follows stable
+        if: steps.hold.outputs.held != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/github-latest.sh
 
   # The train's switch for a held release: `live/v<X.Y.Z>` pushed by the
   # monorepo once the api is green. Takes the files from the draft (exactly what
@@ -312,5 +313,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release edit "${TAG#live/}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release edit "${TAG#live/}" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          bash scripts/github-latest.sh
           gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"

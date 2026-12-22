@@ -10,8 +10,9 @@ export interface ShellConfig {
   startUrl: string;
   /** The api origin: its `/download/<id>` responses are file downloads. */
   apiOrigin: string;
-  /** electron-updater's generic feed, or null when updates are off (unpackaged).
-   *  Stable and beta machines read different files in it (updateChannel.ts). */
+  /** electron-updater's generic feed, or null when updates are off (unpackaged,
+   *  unless e2e serves one). Stable and nightly computers read different files
+   *  in it (updateChannel.ts). */
   updateFeed: string | null;
   /** Unpackaged only: where e2e keeps this run's userData / downloads, and
    *  where `openExternal` is recorded instead of performed; the mafold home
@@ -71,5 +72,6 @@ export function resolveConfig(env: Record<string, string | undefined>, packaged:
           saveAs: env.MAFOLD_DESKTOP_TEST_SAVE_AS,
         }
       : null;
-  return { webOrigin, startUrl: new URL(path, webOrigin).toString(), apiOrigin, updateFeed: null, test };
+  const updateFeed = (test && env.MAFOLD_DESKTOP_TEST_UPDATE_FEED) || null;
+  return { webOrigin, startUrl: new URL(path, webOrigin).toString(), apiOrigin, updateFeed, test };
 }

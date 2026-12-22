@@ -52,6 +52,7 @@ import {
   type HostOs,
   type HostShare,
   type HostUpdate,
+  type UpdateLane,
   type LogError,
   type LogFrame,
   type LogTail,
@@ -440,6 +441,7 @@ if (webOrigin && window.location.origin === webOrigin) {
       state: (): Promise<HostUpdate> => ipcRenderer.invoke(IPC.updateState),
       install: (): Promise<boolean> => ipcRenderer.invoke(IPC.updateInstall),
       check: (): Promise<HostUpdate> => ipcRenderer.invoke(IPC.updateCheck),
+      setLane: (lane: UpdateLane) => ipcRenderer.send(IPC.updateLane, lane),
     },
   };
 

@@ -45,6 +45,12 @@ describe("notification permission", () => {
 });
 
 describe("resolveConfig", () => {
+  it("takes an update feed only from e2e: a packaged app has the CDN's, npm start none", () => {
+    const env = { MAFOLD_DESKTOP_TEST_UPDATE_FEED: "http://127.0.0.1:1/", MAFOLD_DESKTOP_USER_DATA: "/tmp/x" };
+    expect(resolveConfig(env, false).updateFeed).toBe("http://127.0.0.1:1/");
+    expect(resolveConfig(env, true).updateFeed).toBe(PRODUCTION.updateFeed);
+    expect(resolveConfig({ MAFOLD_DESKTOP_TEST_UPDATE_FEED: "http://127.0.0.1:1/" }, false).updateFeed).toBeNull();
+  });
   it("ignores the environment entirely when packaged", () => {
     const c = resolveConfig({ MAFOLD_DESKTOP_WEB: "http://evil.test", MAFOLD_DESKTOP_USER_DATA: "/tmp/x" }, true);
     expect(c).toEqual({ ...PRODUCTION, test: null });

@@ -167,6 +167,22 @@ export async function startOrigins(): Promise<Origins> {
 </form>`));
       return;
     }
+    // A site that opens tabs (browserRuns.spec.ts): a link to a new tab, and
+    // a button that opens one by script (the-internet's «Click Here», 12-20).
+    if (req.url === "/agent-popup") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<style>a, button { display: block; width: 300px; height: 40px; margin: 8px }</style>
+<a href="/agent-site" target="_blank">New tab link</a>
+<button onclick="window.open('/agent-form-done')">Open by script</button>
+<button onclick="for (let i = 0; i < 12; i++) window.open('/agent-form-done?' + i)">Open twelve</button>`));
+      return;
+    }
+    if (req.url === "/agent-form-done") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`<h1>Opened by script</h1>`));
+      return;
+    }
     // A site that keeps going (siteFreeze.spec.ts): a timer that notes the
     // longest it went without a tick, and a video playing what the timer draws.
     if (req.url === "/busy-site") {

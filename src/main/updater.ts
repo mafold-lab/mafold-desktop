@@ -2,8 +2,8 @@
 // is only for the shell (Electron, the bridge, menus). electron-updater reads a
 // generic feed on our CDN (`latest-mac.yml` / `latest.yml`), downloads in the
 // background, and the person restarts when it suits them — from the tray or the
-// app menu, or simply on their next quit. An internal machine may read the
-// feed's beta files instead (updateChannel.ts).
+// app menu, or simply on their next quit. A computer on nightly reads the
+// feed's nightly files instead (updateChannel.ts).
 //
 // The page hears about it too (the `update` cap): electron-updater's events are
 // reduced to one `HostUpdate` (updateState.ts), sent on every change and again
@@ -32,15 +32,16 @@
 // alone.
 
 import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import { app } from "electron";
 import { autoUpdater } from "electron-updater";
 
 import { log } from "./log";
 import { notifyUpdateReady } from "./notify";
 import type { Shell } from "./shell";
-import { feedFor } from "./updateChannel";
+import { feedFor, writeUpdateLane } from "./updateChannel";
 import { newlyReady, notifyReady, restartAction, UPDATE_EVENTS, UpdateTracker, type PageNow } from "./updateState";
-import type { HostUpdate } from "../shared/desktopHost.generated";
+import type { HostUpdate, UpdateLane } from "../shared/desktopHost.generated";
 
 const EVERY_MS = 4 * 60 * 60_000;
 
@@ -53,6 +54,8 @@ export interface Updater {
   /** Ask the feed now; resolves with the state once it has answered (at once
    *  without a feed). */
   check(): Promise<HostUpdate>;
+  /** Follow `lane` from now on; a different one is asked at once. */
+  setLane(lane: UpdateLane): void;
   /** One electron-updater event, by its name: the feed's, or e2e's. */
   feed(name: string, info?: unknown): void;
   /** A restart asked for outside the page: the tray's or the menu's item
@@ -110,8 +113,10 @@ export function initUpdater(shell: Shell, os: "macos" | "windows" | "linux", opt
     shell.changed();
   };
 
+  const userData = app.getPath("userData");
   // Set once the feed is wired (below).
   let checkFeed: (() => Promise<void>) | null = null;
+  let readLane: (() => void) | null = null;
   let installing = false;
   const install = (): boolean => {
     if (tracker.state.phase !== "ready") return false;
@@ -160,16 +165,31 @@ export function initUpdater(shell: Shell, os: "macos" | "windows" | "linux", opt
       await checkFeed?.();
       return tracker.state;
     },
+    setLane: (lane) => {
+      if (!writeUpdateLane(userData, lane)) return;
+      log("updates: now on", lane);
+      readLane?.();
+    },
     feed,
     askRestart,
   };
 
-  if (!shell.cfg.updateFeed || !app.isPackaged) return updater;
-  const source = feedFor(app.getPath("userData"), shell.cfg.updateFeed);
-  if (source.channel) log("updates: the", source.channel, "channel");
-  autoUpdater.setFeedURL(source);
+  const url = shell.cfg.updateFeed;
+  if (!url || (!app.isPackaged && !shell.cfg.test)) return updater;
+  const wire = () => {
+    const source = feedFor(userData, url);
+    if (source.channel) log("updates: the nightly lane");
+    autoUpdater.setFeedURL(source);
+  };
+  if (!app.isPackaged) {
+    // Before the feed: this setter forgets one already set.
+    autoUpdater.updateConfigPath = join(userData, "dev-app-update.yml");
+    autoUpdater.forceDevUpdateConfig = true;
+  }
+  wire();
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  // e2e's feed serves no real installer: it is downloaded, never run.
+  autoUpdater.autoInstallOnAppQuit = app.isPackaged;
   autoUpdater.logger = {
     info: (m: unknown) => log("updater:", m),
     warn: (m: unknown) => log("updater warn:", m),
@@ -184,10 +204,18 @@ export function initUpdater(shell: Shell, os: "macos" | "windows" | "linux", opt
     installing = false;
     shell.quitting = false;
   });
-  checkFeed = () => autoUpdater.checkForUpdates().then(
-    () => {},
-    (e) => log("update check failed:", e),
-  );
+  // electron-updater answers a check while one is under way with that one.
+  let asking: Promise<void> = Promise.resolve();
+  checkFeed = () =>
+    (asking = autoUpdater.checkForUpdates().then(
+      () => {},
+      (e) => log("update check failed:", e),
+    ));
+  // …so a new lane waits for the old lane's answer before it asks its own.
+  readLane = () => {
+    wire();
+    void asking.then(() => checkFeed?.());
+  };
   setTimeout(() => void checkFeed?.(), 15_000).unref();
   setInterval(() => void checkFeed?.(), EVERY_MS).unref();
   return updater;

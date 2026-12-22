@@ -68,10 +68,17 @@ interface Run {
   timer: NodeJS.Timeout | null;
   logged: number;
   shots: number;
+  /** Tabs its tabs opened, asked of the page and not here yet. */
+  popups: number;
+  /** When it last heard that a tab wasn't opened for it (`notOpened`). */
+  refusedAt: number;
   /** The page has heard of it. */
   told: boolean;
   ended: boolean;
 }
+
+/** How often a program hears that a tab wasn't opened for it. */
+const REFUSED_MS = 1_000;
 
 type End = { ok: true; value: unknown } | { ok: false; error: RunError; message?: string };
 
@@ -176,6 +183,54 @@ export class BrowserRuns {
     return this.tabs.holds(c);
   }
 
+  /** A tab a run's tab opened (a link to a new tab, `window.open`): the
+   *  run's too — in the background with the agent's face, in its profile —
+   *  rather than the person's (12-20: the-internet's «Click Here» went to the
+   *  person, and the program never saw it). False when no run holds `opener`,
+   *  or it has all its tabs: then it is the person's, as any other. The
+   *  program finds it in `browser.tabs()`. */
+  popup(opener: WebContents, url: string): boolean {
+    const run = this.runOf(opener);
+    if (!run) return false;
+    if (this.live(run).length + run.popups >= MAX_TABS) {
+      this.notOpened(opener, url, `the run has its ${MAX_TABS} tabs already`);
+      return false;
+    }
+    run.popups += 1;
+    void this.tabs
+      .open(run, url)
+      .then(async (c) => {
+        if (!c) {
+          this.log(run, `a tab opened ${url}, and the page didn't give it to the run`);
+          return;
+        }
+        if (run.ended) return this.tabs.release(c);
+        this.adopt(run, c);
+        this.log(run, `tab ${opener.id} opened tab ${c.id}: ${url}`);
+        await landed(c, LOAD_MS);
+      })
+      .finally(() => {
+        run.popups -= 1;
+      });
+    return true;
+  }
+
+  /** A tab `opener`'s page tried to open isn't the run's: the program hears
+   *  it, and why. Once a second at most: a page that doesn't stop would fill
+   *  what the program may log. */
+  notOpened(opener: WebContents, url: string, why: string): void {
+    const run = this.runOf(opener);
+    const now = Date.now();
+    if (!run || now - run.refusedAt < REFUSED_MS) return;
+    run.refusedAt = now;
+    this.log(run, `tab ${opener.id} tried to open ${url}, and the run didn't get it: ${why}`);
+  }
+
+  /** The run that holds `c` now. */
+  private runOf(c: WebContents): Run | undefined {
+    return [...this.runs.values()].find((r) => !r.ended && r.tabs.has(c));
+  }
+
   /** The page listens: the door opens, and the page hears how each run stands. */
   listen(): void {
     this.listening = true;
@@ -262,6 +317,8 @@ export class BrowserRuns {
       timer: null,
       logged: 0,
       shots: 0,
+      popups: 0,
+      refusedAt: 0,
       told: false,
       ended: false,
     };
@@ -350,6 +407,16 @@ export class BrowserRuns {
     this.shell.emit("browser-runs", JSON.stringify(ev));
   }
 
+  /** A tab the page gave the run is one of its tabs, until it goes. */
+  private adopt(run: Run, c: WebContents): void {
+    run.tabs.add(c);
+    c.once("destroyed", () => {
+      run.tabs.delete(c);
+      if (!run.ended) this.tell(run);
+    });
+    this.tell(run);
+  }
+
   private live(run: Run): WebContents[] {
     return [...run.tabs].filter((c) => !c.isDestroyed());
   }
@@ -398,12 +465,7 @@ export class BrowserRuns {
         this.tabs.release(c);
         throw new RunCallError("ended");
       }
-      run.tabs.add(c);
-      c.once("destroyed", () => {
-        run.tabs.delete(c);
-        if (!run.ended) this.tell(run);
-      });
-      this.tell(run);
+      this.adopt(run, c);
       await landed(c, LOAD_MS);
       return c.id;
     }

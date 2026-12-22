@@ -1,35 +1,35 @@
-// Which release line this computer's shell updates from. Everyone is on
-// `stable`. An internal machine can opt into `beta` — every `X.Y.Z-beta.N`
-// build, and every stable release too — with one file in the shell's data
-// directory, beside window-state.json:
+// Which release lane this computer's shell updates from. Everyone is on
+// STABLE; a computer signed in as an account with the `nightlyUpdates` flag is
+// on NIGHTLY and gets every release as it is cut (ops 12-22). The page knows
+// the flag and says so (`update.setLane`, the `update-lane` cap); the shell
+// keeps it in its data directory, beside window-state.json, so the next launch
+// asks the right lane before any page has loaded:
 //
-//   update-channel.json   {"channel":"beta"}
+//   update-channel.json   {"channel":"beta"}     no file = stable
 //
-// (macOS ~/Library/Application Support/Mafold/, Windows %APPDATA%\Mafold\).
-// Nothing in the app shows or sets it; it is read once at launch, so a change
-// takes effect on the next start. Deleting it goes back to stable. Missing,
-// unreadable or anything else in it ⇒ stable.
-//
-// Both lines share the one feed (config.ts `updateFeed`) and are told apart by
+// Both lanes share the one feed (config.ts `updateFeed`) and are told apart by
 // electron-updater's own channel files: stable reads `latest-mac.yml` /
-// `latest.yml`, beta `beta-mac.yml` / `beta.yml`. A beta build writes only its
-// beta files, a stable release writes both (scripts/r2-publish.sh). The
-// channel goes into the feed's options rather than `autoUpdater.channel`,
-// whose setter also allows downgrades: a machine leaving beta stays on the
-// beta it has until a stable release passes it.
+// `latest.yml`, nightly `beta-mac.yml` / `beta.yml` — `beta` because that is
+// the name electron-updater and shells since 0.1.4 know. A release writes
+// nightly's files; stable's move when it is promoted (scripts/r2-publish.sh).
+// The channel goes into the feed's options rather than `autoUpdater.channel`,
+// whose setter also allows downgrades: a computer leaving nightly stays on the
+// version it has until stable passes it.
 //
-// Pure except for the file read, like notifyPermission.ts.
+// Pure except for the file, like notifyPermission.ts.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+import type { UpdateLane } from "../shared/desktopHost.generated";
 
 export type UpdateChannel = "stable" | "beta";
 
 /** In userData. */
 export const CHANNEL_FILE = "update-channel.json";
 
-/** The file's text, or null when there is none. The one file here a person
- *  writes by hand: a byte-order mark in front (Windows editors, PowerShell's
+/** What the file's text (null: there is none) says. Before lanes a person wrote
+ *  it by hand: a byte-order mark in front (Windows editors, PowerShell's
  *  `-Encoding UTF8`) is not a different file. */
 export function parseUpdateChannel(text: string | null): UpdateChannel {
   try {
@@ -50,6 +50,16 @@ export function readUpdateChannel(dir: string): UpdateChannel {
   return parseUpdateChannel(text);
 }
 
+/** Put this computer on `lane`. True when that is a change. */
+export function writeUpdateLane(dir: string, lane: UpdateLane): boolean {
+  const channel: UpdateChannel = lane === "nightly" ? "beta" : "stable";
+  if (readUpdateChannel(dir) === channel) return false;
+  const file = join(dir, CHANNEL_FILE);
+  if (channel === "stable") rmSync(file, { force: true });
+  else writeFileSync(file, `${JSON.stringify({ channel })}\n`);
+  return true;
+}
+
 /** What electron-updater's `setFeedURL` takes: our generic feed. */
 export type FeedOptions = { provider: "generic"; url: string; channel?: string };
 
@@ -60,7 +70,7 @@ export function feedOptions(url: string, channel: UpdateChannel): FeedOptions {
 }
 
 /** What a packaged shell hands `setFeedURL` (updater.ts, as it is): the feed
- *  `url`, for the line its data directory `userData` says this machine is on.
+ *  `url`, for the lane its data directory `userData` says this machine is on.
  *  The one place the file and the feed meet — test/updateChannel.spec.ts runs
  *  it against a real data directory and electron-updater's own provider, and
  *  test/updater.spec.ts holds updater.ts to handing it over unchanged. */

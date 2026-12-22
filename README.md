@@ -119,92 +119,38 @@ runners:
   profile, or macOS refuses to launch the build — the release job checks that
   the app starts.
 - **Windows**: per-user NSIS installer, x64, not code-signed.
-- Uploads to `cdn.mafold.com/desktop/stable/` (the update feed and the
-  `/download` page's fixed names) and a GitHub Release there. A beta version
-  goes to the beta machines only (below).
+- Uploads to `cdn.mafold.com/desktop/stable/` on the nightly lane (below) and a
+  GitHub prerelease there.
 
 The bundled mafold-cli is pinned in `cli.lock.json` (version + sha256 per
 target) and fetched by `scripts/fetch-cli.mjs`; the build refuses a cli that
 cannot answer `mafold status --json`. Moving to a newer cli is a one-line change
 to that file after a `cli@` release.
 
-### Beta
+### Nightly and stable
 
-A second release line, for the few machines that opted in, so a new shell is
-lived with before everyone gets it. It shares the one feed folder
-(`cdn.mafold.com/desktop/stable/`); the two lines are told apart by
-electron-updater's own channel files — stable reads `latest-mac.yml` /
-`latest.yml`, beta reads `beta-mac.yml` / `beta.yml`
-(`src/main/updateChannel.ts`).
+Every release lands on **nightly** first: the computers signed in as an account
+with the `nightlyUpdates` flag. **Stable** — everyone else's updates and the
+`/download` page — moves when somebody promotes the build at dash.mafold.app ▸
+Releases, to the very files nightly ran. An older build is a rollback there:
+it stops a build reaching more computers, and never downgrades one.
 
-**Putting a machine on beta** is one file in the shell's data directory, then
-quitting Mafold and opening it again. There is no setting for it in the app —
-nobody lands on beta by a click — so the file is the only way:
+- The two lanes share one folder, told apart by electron-updater's channel
+  files: stable reads `latest-mac.yml` / `latest.yml`, nightly `beta-mac.yml` /
+  `beta.yml`. A release writes nightly's and its own copy in `builds/<X.Y.Z>/`
+  (`scripts/r2-publish.sh`); a promote copies from there
+  (`mafold-api/src/desktop_lanes.rs` in the monorepo).
+- The page says which lane the account is on (`update.setLane`, cap
+  `update-lane`); the shell keeps it in its data directory
+  (`src/main/updateChannel.ts`) and the log says `updates: the nightly lane` at
+  launch. There is no setting for it.
+- Leaving nightly keeps the version the computer has until stable passes it.
+- `test/r2Publish.spec.ts` runs the publish script and holds it to touching
+  nothing stable reads; `e2e/updateLane.spec.ts` runs a real shell on each lane
+  against the same cut.
 
-```sh
-# macOS (Terminal)
-echo '{"channel":"beta"}' > ~/Library/Application\ Support/Mafold/update-channel.json
-```
-
-```powershell
-# Windows (PowerShell)
-Set-Content -Path "$env:APPDATA\Mafold\update-channel.json" -Value '{"channel":"beta"}'
-```
-
-(The folder is there once Mafold has run. Any plain-text editor does the
-same: that file, that one line.) At launch
-the shell's log — `~/Library/Logs/Mafold/main.log`,
-`%APPDATA%\Mafold\logs\main.log` — says `updates: the beta channel`; without
-that line the machine is on stable. No file, an unreadable one, or anything
-else in it is stable. Deleting the file goes back to stable without a
-downgrade: the machine keeps the beta it has until a stable release is newer
-(`X.Y.Z` is newer than every `X.Y.Z-beta.N`).
-
-Two things to know first. Shells up to 0.1.3 don't read the file: install the
-first beta by hand — its dmg / exe is on its GitHub prerelease in
-`mafold-lab/mafold-desktop` — and from then on it updates itself on the beta
-line. And the CDN has no `beta*.yml` until the first release published with
-this `scripts/r2-publish.sh` (stable or beta); before that a beta machine's
-checks fail with a 404 in the log, and it stays on what it has.
-
-**Publishing a beta**, by hand only (the release train refuses one):
-
-1. `package.json` → `X.Y.Z-beta.N`, N from 1, where `X.Y.Z` is the next stable
-   version: newer than the latest `desktop@X.Y.Z` out (`release-desktop.yml`
-   refuses any other — a beta of a version that shipped, or of one behind it,
-   would be older than what everyone has; the monorepo's
-   `scripts/release/test_desktop_version_guard.py` runs that check).
-   Merge.
-2. Push the tag `desktop@X.Y.Z-beta.N` on that commit (the shape of every
-   desktop tag: it must equal `package.json`). The public repo gets
-   `vX.Y.Z-beta.N`, builds it like any release, and publishes the versioned
-   files and `beta-mac.yml` / `beta.yml` (electron-builder names the feeds
-   after the version's `beta`); its GitHub Release is a prerelease.
-3. The next beta bumps N. When it is good, `package.json` → `X.Y.Z` and ship
-   it as always (train or tag); the beta machines get it too.
-
-Every stable release also goes up as `beta*.yml`, so the beta machines get
-every stable release; a stable release after a newer beta takes the beta feed
-back to that release (machines already on the beta keep it) until the next
-beta is pushed.
-
-**Why a stable machine can't tell any of this happened:**
-
-- With no file, the shell hands electron-updater exactly the feed it always
-  did and fetches `latest-mac.yml` / `latest.yml` — the URLs are pinned in
-  `test/updateChannel.spec.ts` through electron-updater's own provider, and
-  `test/updater.spec.ts` starts the updater as a packaged shell and checks
-  what it hands `setFeedURL`.
-- A beta never writes `latest*.yml` or the `/download` page's fixed names.
-  `scripts/r2-publish.sh` decides by the version, refuses anything that is
-  neither `X.Y.Z` nor `X.Y.Z-beta.N`, a feed announcing another version, or
-  a build carrying the other line's feeds — before uploading anything
-  (`test/r2Publish.spec.ts` runs it).
-- A stable release uploads what it always did, in the same order, and the two
-  beta copies after (`test/r2Publish.spec.ts` holds every upload to its
-  source file and its place).
-- The release train never carries a beta, and a beta's tag is not "the last
-  release" when it numbers the next one (the monorepo's
-  `scripts/release/train-preflight.sh`, tested beside it in
-  `test_train_preflight.py`).
-- A beta's GitHub Release is a prerelease, never "Latest".
+**A trial build** for nightly alone, by hand only (the release train refuses
+one): `package.json` → `X.Y.Z-beta.N`, where `X.Y.Z` is the next version, newer
+than the latest `desktop@X.Y.Z` out (`release-desktop.yml` refuses any other);
+merge; push the tag `desktop@X.Y.Z-beta.N` on that commit. It is not kept, so it
+can't be promoted: ship it as `X.Y.Z` when it is good.

@@ -92,9 +92,17 @@ export function guardAllContents(shell: Shell): void {
       if (decision === "deny") return { action: "deny" };
       if (site && !shell.siteActs.recent(contents, Date.now())) {
         log("refused popup nobody asked for:", redact(details.url));
+        shell.browserRuns?.notOpened(contents, details.url, "nothing was pressed in the tab in the last seconds");
         return { action: "deny" };
       }
-      if (!(decision === "tab" ? tabLimit : popupLimit).allow("popup", Date.now())) {
+      // A tab an agent's program works in opens its tabs for the program,
+      // whether the page takes links as tabs or not (browserRuns/index.ts).
+      // Not held to the limit below, which is one for the whole app: a program
+      // presses two links faster than a person, and the second was dropped with
+      // no word to it (12-22). How many tabs a run may have is its limit.
+      const runTab = site && (decision === "tab" || decision === "external") && /^https?:/i.test(details.url) && !!shell.browserRuns?.holds(contents);
+      if (runTab && shell.browserRuns?.popup(contents, details.url)) return { action: "deny" };
+      if (!(decision === "tab" || runTab ? tabLimit : popupLimit).allow("popup", Date.now())) {
         log("rate-limited popup:", redact(details.url));
         return { action: "deny" };
       }

@@ -47,7 +47,9 @@ const TICK_MS = 1000;
 /** A trace while the app is busy: its processes together over TRACE_BUSY
  *  percent of one core, averaged over the last BUSY_TICKS seconds. */
 const TRACE_MS = 2000;
-const TRACE_EVERY_MS = 30_000;
+/** One after another while busy (ops 12-18 「30 秒才录一段 2 秒…*个15」: a
+ *  flicker lasts a frame, so a trace every 30 s almost never had it). */
+const TRACE_EVERY_MS = TRACE_MS;
 const TRACE_IDLE_MS = 10 * 60_000;
 const TRACE_BUSY = 15;
 const BUSY_TICKS = 5;

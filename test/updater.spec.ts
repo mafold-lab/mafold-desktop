@@ -16,10 +16,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PRODUCTION } from "../src/main/config";
 import type { Shell } from "../src/main/shell";
 import { CHANNEL_FILE, feedFor, feedOptions, type FeedOptions } from "../src/main/updateChannel";
-import { initUpdater } from "../src/main/updater";
+import { initUpdater, type Updater } from "../src/main/updater";
 import { askedUrl } from "./feedFile";
 
-const h = vi.hoisted(() => ({ packaged: true, userData: "", handed: [] as FeedOptions[] }));
+const h = vi.hoisted(() => ({ packaged: true, userData: "", handed: [] as FeedOptions[], checks: [] as (() => void)[] }));
 
 vi.mock("electron", () => ({
   app: {
@@ -39,7 +39,8 @@ vi.mock("electron-updater", () => ({
       h.handed.push(options);
     },
     on: () => {},
-    checkForUpdates: () => Promise.resolve(null),
+    /** Answers when the test says so (`h.checks`). */
+    checkForUpdates: () => new Promise((done) => h.checks.push(() => done(null))),
   },
 }));
 
@@ -63,17 +64,22 @@ afterEach(() => {
 /** Start the updater as a shell launching with data directory `dir` (and
  *  `updateFeed`, the production one by default); what `setFeedURL` got. */
 function launch(dir: string, updateFeed: string | null = FEED): FeedOptions[] {
+  start(dir, updateFeed);
+  return h.handed;
+}
+
+function start(dir: string, updateFeed: string | null = FEED): Updater {
   h.userData = dir;
   h.handed = [];
+  h.checks = [];
   const shell = { version: "0.1.3", cfg: { ...PRODUCTION, updateFeed, test: null }, emit: () => {}, onSubscribe: () => {} } as unknown as Shell;
   // Its first and periodic checks are timers; they never run here.
   vi.useFakeTimers();
   try {
-    initUpdater(shell, "macos");
+    return initUpdater(shell, "macos");
   } finally {
     vi.useRealTimers();
   }
-  return h.handed;
 }
 
 /** The URLs electron-updater then fetches, on macOS and on Windows. */
@@ -105,5 +111,47 @@ describe("what a packaged shell hands its updater", () => {
     expect(launch(d)).toEqual([]);
     h.packaged = true;
     expect(launch(d, null)).toEqual([]);
+  });
+});
+
+describe("the lane the page says", () => {
+  const settle = () => new Promise((r) => setImmediate(r));
+
+  it("is asked at once, once per change, and kept for the next launch", async () => {
+    const d = userData();
+    const u = start(d);
+    u.setLane("nightly");
+    expect(h.handed).toEqual([feedOptions(FEED, "stable"), feedOptions(FEED, "beta")]);
+    await settle();
+    expect(h.checks).toHaveLength(1);
+    u.setLane("nightly"); // every page load says it again
+    await settle();
+    expect(h.handed).toHaveLength(2);
+    expect(h.checks).toHaveLength(1);
+
+    const next = start(d);
+    expect(h.handed).toEqual([feedOptions(FEED, "beta")]);
+    next.setLane("stable");
+    expect(h.handed.at(-1)).toEqual(feedOptions(FEED, "stable"));
+    expect(launch(d)).toEqual([feedOptions(FEED, "stable")]);
+  });
+
+  it("waits for a check already under way: electron-updater would answer with the old lane's", async () => {
+    const u = start(userData());
+    void u.check();
+    u.setLane("nightly");
+    await settle();
+    expect(h.checks).toHaveLength(1);
+    h.checks[0]();
+    await settle();
+    expect(h.checks).toHaveLength(2);
+  });
+
+  it("is kept without a feed too, and nothing is asked", async () => {
+    const d = userData();
+    start(d, null).setLane("nightly");
+    await settle();
+    expect(h.checks).toEqual([]);
+    expect(launch(d)).toEqual([feedOptions(FEED, "beta")]);
   });
 });

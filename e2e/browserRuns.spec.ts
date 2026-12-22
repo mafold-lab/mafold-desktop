@@ -321,10 +321,16 @@ test("a look reaches into open shadow roots and every frame, and its refs and wo
     });
   });
   const c = await knock();
+  // A plain page first, the frames second: our protocol session is then on the
+  // tab before the cross-site frame loads. Playwright is a second debugger that
+  // pauses each new frame; ours attaching in the middle of that load drops its
+  // paused session, nobody resumes the frame and the load never ends (12-22:
+  // 14 of 63 on cicd). The app alone has no second debugger.
   const run = await start(
     c,
     `console.log("opening");
-     const tab = await browser.open(${JSON.stringify(origins.api + "/agent-frames")});
+     const tab = await browser.open(${JSON.stringify(origins.api + "/third")});
+     await tab.goto(${JSON.stringify(origins.api + "/agent-frames")});
      console.log("opened");
      let seen;
      for (let i = 0; i < 40; i++) { const t = Date.now(); seen = await tab.look(); console.log("look " + i + " " + (Date.now() - t) + "ms: " + seen.items.map((x) => x.ref + " " + x.name).join(", ")); if (seen.items.some((x) => x.name === "Near field")) break; await sleep(250); }
@@ -358,6 +364,67 @@ test("a look reaches into open shadow roots and every frame, and its refs and wo
   expect(v.far).toMatchObject({ off: true });
   expect(v.far.x).toBeGreaterThan(8);
   expect(v.far.y).toBeGreaterThan(600);
+});
+
+test("a tab a run's tab opens is the run's: a link to a new tab, and window.open", async () => {
+  await open();
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(origins.api + "/agent-popup")});
+     const until = async (n) => { for (let i = 0; i < 40; i++) { const t = await browser.tabs(); if (t.length >= n) return t; await sleep(250); } return browser.tabs(); };
+     await tab.click("New tab link");
+     const two = await until(2);
+     await tab.click("Open by script");
+     const three = await until(3);
+     const titles = [];
+     for (const t of three.slice(1)) { await t.wait("Play with me", { timeout: 300 }).catch(() => {}); titles.push((await t.read()).text.slice(0, 40)); }
+     return { two: two.length, three: three.length, ids: three.map((t) => t.id), titles };`,
+  );
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  const v = d.value as { two: number; three: number; ids: number[]; titles: string[] };
+  expect(v).toMatchObject({ two: 2, three: 3 });
+  expect(v.titles).toEqual([expect.stringContaining("Play with me"), expect.stringContaining("Opened by script")]);
+  // The page opened each as the run's, with the agent's face: never the person's.
+  const asks = (await heard()).filter((e) => e.kind === "open");
+  expect(asks.map((e) => String(e.url).replace(origins.api, ""))).toEqual(["/agent-popup", "/agent-site", "/agent-form-done"]);
+  expect(asks.every((e) => e.run === run && e.agent === AGENT)).toBe(true);
+  expect(c.lines.filter((x) => x.ev === "log").map((x) => String(x.text).replace(/\d+/g, "N"))).toEqual(
+    expect.arrayContaining([expect.stringContaining("opened tab N: " + origins.api.replace(/\d+/g, "N") + "/agent-site")]),
+  );
+});
+
+test("a program may press two links that open tabs one right after the other: it gets both", async () => {
+  await open();
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(origins.api + "/agent-popup")});
+     await tab.click("New tab link");
+     await tab.click("Open by script");
+     for (let i = 0; i < 40 && (await browser.tabs()).length < 3; i++) await sleep(100);
+     return (await browser.tabs()).length;`,
+  );
+  expect(await done(c, run)).toMatchObject({ ok: true, value: 3 });
+});
+
+test("a page that opens tabs without end fills the run's eight and no more, and the program hears why", async () => {
+  await open();
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(origins.api + "/agent-popup")});
+     await tab.click("Open twelve");
+     for (let i = 0; i < 80 && (await browser.tabs()).length < 8; i++) await sleep(100);
+     await sleep(500);
+     return (await browser.tabs()).length;`,
+  );
+  expect(await done(c, run)).toMatchObject({ ok: true, value: 8 });
+  const said = c.lines.filter((x) => x.ev === "log" && x.run === run).map((x) => String(x.text)).filter((x) => x.includes("didn't get it"));
+  expect(said).toEqual([expect.stringMatching(/\/agent-form-done\?7, and the run didn't get it: the run has its 8 tabs already$/)]);
+  // The person's limit still holds for what isn't the run's: one of the rest.
+  expect(l.external().filter((x) => x.includes("/agent-form-done"))).toHaveLength(1);
 });
 
 test("a tab the page doesn't draw is still pressed and typed in; its picture, if none, says why", async () => {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { PRODUCTION } from "../src/main/config";
-import { CHANNEL_FILE, feedFor, feedOptions, parseUpdateChannel, readUpdateChannel } from "../src/main/updateChannel";
+import { CHANNEL_FILE, feedFor, feedOptions, parseUpdateChannel, readUpdateChannel, writeUpdateLane } from "../src/main/updateChannel";
 import { askedUrl, feedUrl } from "./feedFile";
 
 let dirs: string[] = [];
@@ -69,6 +69,16 @@ describe("which release line this computer updates from", () => {
   it("is stable when the file can't be read at all", () => {
     const d = userData();
     mkdirSync(join(d, CHANNEL_FILE));
+    expect(readUpdateChannel(d)).toBe("stable");
+  });
+
+  it("is what was last written, and says whether that was a change", () => {
+    const d = userData();
+    expect(writeUpdateLane(d, "stable")).toBe(false);
+    expect(writeUpdateLane(d, "nightly")).toBe(true);
+    expect(readUpdateChannel(d)).toBe("beta");
+    expect(writeUpdateLane(d, "nightly")).toBe(false);
+    expect(writeUpdateLane(d, "stable")).toBe(true);
     expect(readUpdateChannel(d)).toBe("stable");
   });
 

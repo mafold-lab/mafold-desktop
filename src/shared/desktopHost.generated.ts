@@ -272,6 +272,10 @@ export const HOST_CAPS = [
   // downloading, ready, error) and `update` (restart into it, check now). Only
   // the shell has a version to install: the page updates by being the live site.
   "update",
+  // `update-lane` — the shell updates from nightly while an account with the
+  // flag `nightlyUpdates` is signed in on the page (ops 12-22): the page says
+  // which lane (`update.setLane`), the shell keeps it across launches.
+  "update-lane",
   // `process-metrics` — Settings ▸ Performance (flag perfPanel, ops 12-07)
   // shows what each of the app's processes costs: `processMetrics()` answers
   // with one `ProcessRow` per process the shell has (its own, the GPU's, a
@@ -699,6 +703,10 @@ export interface ProfileLink {
   profile: string;
   url: string;
 }
+
+/** Which releases of the shell a computer gets (`update-lane`): every one as it
+ *  is cut, or the ones promoted to everybody. */
+export type UpdateLane = "nightly" | "stable";
 
 /**
  * The shell's own update, as far as it has got. `ready` stays until the shell
@@ -1535,6 +1543,10 @@ export interface MafoldHost {
     /** Ask the update feed now (at most once a minute; sooner just answers
      *  with the state) and resolve once it has answered. */
     check(): Promise<HostUpdate>;
+    /** `update-lane` only. The release lane this computer updates from now on;
+     *  a different one is asked at once. Leaving nightly keeps the version it
+     *  has until stable passes it. */
+    setLane?(lane: UpdateLane): void;
   };
   /** Run bots on this computer. `enable` / `disable` ask the person first in a
    *  native dialog the page cannot answer. */
@@ -1668,6 +1680,7 @@ export const IPC = {
   updateState: "mafold-host:update-state",
   updateInstall: "mafold-host:update-install",
   updateCheck: "mafold-host:update-check",
+  updateLane: "mafold-host:update-lane",
   siteDataClear: "mafold-host:site-data-clear",
   browserRunsTab: "mafold-host:browser-runs-tab",
   browserRunsStop: "mafold-host:browser-runs-stop",
