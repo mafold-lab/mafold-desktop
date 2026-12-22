@@ -21,6 +21,7 @@ import { unsealed } from "../sites";
 import type { SiteAgentKey, SiteAgentLook } from "../../shared/desktopHost.generated";
 import { farFrames, frameOffset, FrameWorlds, framePath, scrollIn, type FarFrame, type FramePoint, type Send } from "./frames";
 import { CDP_ALLOWED, CDP_TYPING, LOAD_MS, MAX_ANSWER, MAX_READ, RunCallError } from "./plan";
+import type { FileAsk } from "./tabs";
 
 /** The scripts' world in the tab's top frame (siteFreeze.ts uses 1998). */
 const WORLD = 1997;
@@ -31,6 +32,9 @@ const SHOT_QUALITY = 70;
 const POLL_MS = 250;
 /** How long a picture may take: one of a tab off the page never comes. */
 const SHOT_MS = 5_000;
+/** How long after a press a page may take to ask for a file: Chromium lets it
+ *  for five seconds. */
+const FILE_ASK_MS = 6_000;
 const NOT_DRAWN = "the tab isn't drawn (the page hides it), so there is nothing to take a picture of";
 
 /** The thing a `click` or a `fill` means, by a ref from the last look or the
@@ -80,6 +84,15 @@ const FAR_LOOK_SCRIPT = `(() => {
   return reached ? null : ${LOOK_SCRIPT};
 })()`;
 
+/** How long typing waits for the last press or key to be done with: a page
+ *  that never is (its own dialog is open) isn't typed into. */
+const LANDED_MS = 5_000;
+/** The same where nothing says when it was (DevTools open on the tab, a key in
+ *  a frame from another site). */
+const LANDED_GUESS_MS = 300;
+/** A key's letting go as the protocol takes it: `code`'s name is the key's. */
+const KEY_VK: Record<SiteAgentKey, number> = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, PageUp: 33, PageDown: 34, Home: 36, End: 35, Space: 32 };
+
 /** The pointer's events of `Input.dispatchMouseEvent` that go to the frame
  *  under them; a wheel over one scrolls it by script (frames.ts). */
 const PRESS_TYPES: ReadonlySet<unknown> = new Set(["mousePressed", "mouseReleased", "mouseMoved"]);
@@ -107,7 +120,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** The keyboard in a password field of any frame — asked in the scripts'
  *  own world in the top frame, where the site can't answer for it. A frame
  *  that can't say counts as one: nothing is typed on a guess. */
-async function inPassword(c: WebContents): Promise<boolean> {
+async function keyboardInPassword(c: WebContents): Promise<boolean> {
   for (const frame of c.mainFrame.framesInSubtree) {
     try {
       if (frame === c.mainFrame ? await inWorld<boolean>(c, PASSWORD_SCRIPT) : await frame.executeJavaScript(PASSWORD_SCRIPT)) return true;
@@ -124,11 +137,18 @@ export class PageApi {
   /** Each tab's frames read by the protocol, as its last look numbered them. */
   private readonly looked = new WeakMap<WebContents, FarFrame[]>();
   private readonly worlds = new WeakMap<WebContents, FrameWorlds>();
+  /** Each tab's last press or key: settles once the page is done with it. */
+  private readonly landing = new WeakMap<WebContents, Promise<unknown>>();
+  /** Each tab's last call that acts: they go one after another, awaited by
+   *  the program or not. */
+  private readonly acting = new WeakMap<WebContents, Promise<unknown>>();
 
   constructor(
     private readonly shell: Shell,
     /** The sessions of a held tab's frames from other sites (tabs.ts). */
     private readonly frames: (c: WebContents) => ReadonlyMap<string, string>,
+    /** The page of a held tab asking for a file, or null after `ms` (tabs.ts). */
+    private readonly fileAsk: (c: WebContents, ms: number) => Promise<FileAsk | null>,
   ) {}
 
   /** The frames from other sites under a point of the tab, the top frame
@@ -147,6 +167,26 @@ export class PageApi {
 
   private send(c: WebContents): Send {
     return (method, params, session) => c.debugger.sendCommand(method, params, session) as Promise<unknown>;
+  }
+
+  private inTurn<T>(c: WebContents, act: () => Promise<T>): Promise<T> {
+    const turn = (this.acting.get(c) ?? Promise.resolve()).then(act, act);
+    this.acting.set(c, turn.catch(() => undefined));
+    return turn;
+  }
+
+  private lands(c: WebContents, done: Promise<unknown>): void {
+    this.landing.set(c, done.catch(() => undefined));
+  }
+
+  /** Refuse to type into a password field — asked once the page is done with
+   *  the last press or key, which may be what puts the keyboard in one: a
+   *  script gets to a page ahead of a press sent before it when the computer
+   *  is busy (54 of 60 on two crowded cores, 12-22). */
+  private async notInPassword(c: WebContents): Promise<void> {
+    const landed = await Promise.race([(this.landing.get(c) ?? Promise.resolve()).then(() => true), sleep(LANDED_MS).then(() => false)]);
+    if (!landed) throw new RunCallError("failed", "the page hasn't taken the last press yet, so nothing is typed");
+    if (await keyboardInPassword(c)) throw new RunCallError("password", "the keyboard is in a password field");
   }
 
   /** A wheel at a point: over a frame from another site, that frame scrolls
@@ -265,15 +305,23 @@ export class PageApi {
   private async press(c: WebContents, x: number, y: number, into?: FramePoint): Promise<void> {
     const at = into ?? (await this.frameAt(c, x, y));
     this.pressed(c, at);
-    if (at.session) {
-      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
-        await c.debugger.sendCommand("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 }, at.session);
+    if (c.debugger.isAttached()) {
+      // Answered once the page is done with each.
+      const send = (type: string, more: object) => c.debugger.sendCommand("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...more }, at.session);
+      const done = Promise.all([
+        send("mouseMoved", { button: "none" }),
+        send("mousePressed", { button: "left", buttons: 1, clickCount: 1 }),
+        send("mouseReleased", { button: "left", clickCount: 1 }),
+      ]);
+      this.lands(c, done);
+      if (at.session) await done;
       return;
     }
     const real = unsealed(c);
     real.sendInputEvent({ type: "mouseMove", x, y });
     real.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
     real.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
+    this.lands(c, sleep(LANDED_GUESS_MS));
   }
 
   private pressed(c: WebContents, at: FramePoint): void {
@@ -282,29 +330,56 @@ export class PageApi {
   }
 
   /** A real press, where the thing is. */
-  async click(c: WebContents, target: string): Promise<void> {
-    this.lent(c);
-    const at = await this.find(c, target, false);
-    await this.press(c, at.x, at.y, at.in);
+  click(c: WebContents, target: string): Promise<void> {
+    return this.inTurn(c, async () => {
+      this.lent(c);
+      const at = await this.find(c, target, false);
+      await this.press(c, at.x, at.y, at.in);
+    });
   }
 
   /** Press a field, and write `text` over what is in it. Never a password
    *  field: refused before it is pressed. */
-  async fill(c: WebContents, target: string, text: string): Promise<void> {
-    this.lent(c);
-    const at = await this.find(c, target, false);
-    if (at.pw) throw new RunCallError("password", "that's a password field");
-    await this.press(c, at.x, at.y, at.in);
-    await this.find(c, target, true);
-    if (await inPassword(c)) throw new RunCallError("password", "the keyboard is in a password field");
-    if (text) await this.insert(c, text);
-    else unsealed(c).sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
+  fill(c: WebContents, target: string, text: string): Promise<void> {
+    return this.inTurn(c, async () => {
+      this.lent(c);
+      const at = await this.find(c, target, false);
+      if (at.pw) throw new RunCallError("password", "that's a password field");
+      await this.press(c, at.x, at.y, at.in);
+      await this.notInPassword(c);
+      await this.find(c, target, true);
+      await this.notInPassword(c);
+      if (text) await this.insert(c, text);
+      else this.strike(c, "Backspace");
+    });
   }
 
-  async type(c: WebContents, text: string): Promise<void> {
-    this.lent(c);
-    if (await inPassword(c)) throw new RunCallError("password", "the keyboard is in a password field");
-    await this.insert(c, text);
+  /** Press the thing that asks for a file — the site's button, or the field
+   *  itself — and answer with `files`, as a person picking them in the dialog
+   *  would. The input that asked gets them, wherever it is: sites hide it, or
+   *  make it on the press (the Chrome Web Store's, 12-22). */
+  upload(c: WebContents, target: string, files: string[]): Promise<void> {
+    return this.inTurn(c, async () => {
+      this.lent(c);
+      if (!c.debugger.isAttached()) throw new RunCallError("failed", "the tab has no protocol now (DevTools is open on it?)");
+      const at = await this.find(c, target, false);
+      const asking = this.fileAsk(c, FILE_ASK_MS);
+      await this.press(c, at.x, at.y, at.in);
+      const asked = await asking;
+      if (!asked) throw new RunCallError("failed", `pressing "${target}" didn't make the page ask for a file`);
+      if (asked.input === undefined) throw new RunCallError("failed", "the page asks for files in a way that can't be answered here (showOpenFilePicker)");
+      if (files.length > 1 && !asked.many) throw new RunCallError("failed", `the page takes one file here, not ${files.length}`);
+      this.lent(c);
+      await c.debugger.sendCommand("DOM.setFileInputFiles", { files, backendNodeId: asked.input }, asked.session);
+    });
+  }
+
+  type(c: WebContents, text: string): Promise<void> {
+    return this.inTurn(c, async () => {
+      this.lent(c);
+      await this.notInPassword(c);
+      await this.insert(c, text);
+    });
   }
 
   /** Text where the keyboard is. Electron's own `insertText` never settles
@@ -317,14 +392,27 @@ export class PageApi {
     else await unsealed(c).insertText(text);
   }
 
-  async key(c: WebContents, key: SiteAgentKey): Promise<void> {
-    this.lent(c);
-    if (await inPassword(c)) throw new RunCallError("password", "the keyboard is in a password field");
+  key(c: WebContents, key: SiteAgentKey): Promise<void> {
+    return this.inTurn(c, async () => {
+      this.lent(c);
+      await this.notInPassword(c);
+      this.strike(c, key);
+    });
+  }
+
+  /** A key down and up. The up goes through the protocol, behind the down in
+   *  the page's one line of input: its answer says the key is done with. */
+  private strike(c: WebContents, key: SiteAgentKey): void {
     const real = unsealed(c);
     const keyCode = KEY_CODES[key];
     real.sendInputEvent({ type: "keyDown", keyCode });
     if (key === "Enter") real.sendInputEvent({ type: "char", keyCode: "\r" });
+    if (c.debugger.isAttached() && !this.pressedFar.has(c)) {
+      this.lands(c, c.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", key: key === "Space" ? " " : key, code: key, windowsVirtualKeyCode: KEY_VK[key] }));
+      return;
+    }
     real.sendInputEvent({ type: "keyUp", keyCode });
+    this.lands(c, sleep(LANDED_GUESS_MS));
   }
 
   async scroll(c: WebContents, by: number): Promise<void> {
@@ -370,10 +458,14 @@ export class PageApi {
   }
 
   /** One command of the fixed list (plan.ts `CDP_ALLOWED`). */
-  async cdp(c: WebContents, method: string, params: Record<string, unknown>): Promise<unknown> {
+  cdp(c: WebContents, method: string, params: Record<string, unknown>): Promise<unknown> {
+    return method.startsWith("Input.") ? this.inTurn(c, () => this.command(c, method, params)) : this.command(c, method, params);
+  }
+
+  private async command(c: WebContents, method: string, params: Record<string, unknown>): Promise<unknown> {
     if (!CDP_ALLOWED.has(method)) throw new RunCallError("refused", `${method} isn't on the list`);
     this.lent(c);
-    if (CDP_TYPING.has(method) && (await inPassword(c))) throw new RunCallError("password", "the keyboard is in a password field");
+    if (CDP_TYPING.has(method)) await this.notInPassword(c);
     if (!c.debugger.isAttached()) throw new RunCallError("failed", "the tab has no protocol now (DevTools is open on it?)");
     let session: string | undefined;
     if (method === "Input.dispatchMouseEvent" && params.type === "mouseWheel" && typeof params.x === "number" && typeof params.y === "number") {
@@ -389,7 +481,9 @@ export class PageApi {
         params = { ...params, x: at.x, y: at.y };
       }
     }
-    const answer = (await c.debugger.sendCommand(method, params, session)) as unknown;
+    const asked = c.debugger.sendCommand(method, params, session) as Promise<unknown>;
+    if (method.startsWith("Input.")) this.lands(c, asked);
+    const answer = await asked;
     const json = JSON.stringify(answer ?? null);
     if (json.length > MAX_ANSWER) throw new RunCallError("failed", `the answer is ${json.length} characters, past ${MAX_ANSWER}`);
     return answer ?? null;

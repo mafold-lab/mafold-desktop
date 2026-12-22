@@ -58,14 +58,21 @@ export const NAME_JS = `((e) => {
 
 /** Everything a person can press or type in, as a function, as source: in
  *  the document, in each open shadow root (Reddit's search box, 12-20), and in
- *  each frame of the same origin, in order. A frame of another origin is
- *  pageApi.ts's to reach (the protocol), and a closed shadow root nobody's. */
+ *  each frame of the same origin, in order. A field a press can't land on,
+ *  hidden behind its label (an upload button, a drawn checkbox), is that
+ *  label. A frame of another origin is pageApi.ts's to reach (the protocol),
+ *  and a closed shadow root nobody's. */
 export const PRESSABLES_JS = `(() => {
   const sel = ${JSON.stringify(PRESSABLE)}, out = [];
+  const unseen = (e) => {
+    const r = e.getBoundingClientRect();
+    return r.width <= 1 || r.height <= 1 || e.ownerDocument.defaultView.getComputedStyle(e).visibility === "hidden";
+  };
+  const listed = (e) => e.matches(sel) ? !(e.labels && e.labels.length && unseen(e)) : e.tagName === "LABEL" && !!e.control && unseen(e.control);
   const walk = (root) => {
     const w = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     for (let e = w.nextNode(); e && out.length < 5000; e = w.nextNode()) {
-      if (e.matches(sel)) out.push(e);
+      if (listed(e)) out.push(e);
       if (e.shadowRoot) walk(e.shadowRoot);
       if (e.tagName === "IFRAME" || e.tagName === "FRAME") {
         let d = null;
@@ -111,12 +118,13 @@ export const LOOK_SCRIPT = `(() => {
     if (r.bottom < -vh || r.top > vh * 3 || r.right < 0 || r.left > vw) continue;
     const cs = own.getComputedStyle(el);
     if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0) continue;
-    const tag = el.tagName;
-    const pw = tag === "INPUT" && el.type === "password";
-    const role = el.getAttribute("role") || (tag === "A" ? "link" : tag === "BUTTON" ? "button" : tag === "INPUT" ? (pw ? "password" : el.type || "text") : tag === "SELECT" ? "select" : tag === "TEXTAREA" ? "textbox" : tag === "SUMMARY" ? "summary" : "clickable");
+    // A label that stands for its hidden field is that field to press.
+    const on = (el.tagName === "LABEL" && el.control) || el, tag = on.tagName;
+    const pw = tag === "INPUT" && on.type === "password";
+    const role = el.getAttribute("role") || (tag === "A" ? "link" : tag === "BUTTON" ? "button" : tag === "INPUT" ? (pw ? "password" : on.type || "text") : tag === "SELECT" ? "select" : tag === "TEXTAREA" ? "textbox" : tag === "SUMMARY" ? "summary" : "clickable");
     const said = name(el);
-    const ticks = tag === "INPUT" && (el.type === "checkbox" || el.type === "radio");
-    const shown = pw || (tag === "INPUT" && /^(submit|button|reset|image)$/.test(el.type)) ? "" : ticks ? (el.checked ? "checked" : "") : (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && el.value;
+    const ticks = tag === "INPUT" && (on.type === "checkbox" || on.type === "radio");
+    const shown = pw || (tag === "INPUT" && /^(submit|button|reset|image)$/.test(on.type)) ? "" : ticks ? (on.checked ? "checked" : "") : (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && on.value;
     const value = shown ? " = " + clean(shown) : "";
     const ref = "e" + (refs.size + 1);
     refs.set(ref, el);

@@ -19,6 +19,7 @@
 // When the page stops listening every run stops: nobody shows the tabs.
 
 import { randomUUID } from "node:crypto";
+import { open as openFile, stat } from "node:fs/promises";
 import { dialog, ipcMain, type WebContents } from "electron";
 
 import { log } from "../log";
@@ -28,7 +29,7 @@ import { DEFAULT_PROFILE, type BrowserRunState, type BrowserRunsEvent } from "..
 import { MAX_LOG_LINE, RUN_CALL, RUN_LOG } from "./channels";
 import { Door, type DoorClient } from "./door";
 import { PageApi } from "./pageApi";
-import { grantKey, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, OWN_PROFILE, ownProfileName, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
+import { grantKey, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, OWN_PROFILE, ownProfileName, pickFiles, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
 import { Runner } from "./runner";
 import { AgentTabs } from "./tabs";
 
@@ -59,6 +60,8 @@ interface Run {
   id: string;
   agent: string;
   profile: string;
+  /** What it was given to hand to sites: whole paths. */
+  files: string[];
   client: DoorClient;
   runner: Runner | null;
   tabs: Set<WebContents>;
@@ -99,6 +102,19 @@ export interface BrowserRunsOptions {
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 2000);
+
+/** Each is a file this app can read — asked before the site is: macOS may ask
+ *  the person first (Downloads, Documents, the Desktop). */
+async function readable(files: string[]): Promise<void> {
+  for (const path of files) {
+    try {
+      if (!(await stat(path)).isFile()) throw new Error("not a file");
+      await (await openFile(path, "r")).close();
+    } catch (err) {
+      throw new RunCallError("failed", `the app can't read ${path}: ${messageOf(err)}`);
+    }
+  }
+}
 
 /** Until the tab has landed somewhere (or `ms` went by). */
 function landed(c: WebContents, ms: number): Promise<void> {
@@ -155,8 +171,15 @@ export class BrowserRuns {
     private readonly shell: Shell,
     private readonly o: BrowserRunsOptions,
   ) {
-    this.tabs = new AgentTabs(shell);
-    this.page = new PageApi(shell, (c) => this.tabs.frames(c));
+    this.tabs = new AgentTabs(shell, (c) => {
+      const run = this.runOf(c);
+      if (run) this.log(run, `tab ${c.id}'s page asked for a file and got none: press what asks with tab.upload(target, file)`);
+    });
+    this.page = new PageApi(
+      shell,
+      (c) => this.tabs.frames(c),
+      (c, ms) => this.tabs.fileAsk(c, ms),
+    );
     this.door = new Door({
       home: o.home,
       data: o.data,
@@ -309,6 +332,7 @@ export class BrowserRuns {
       id: randomUUID(),
       agent: client.agent,
       profile: profile.id,
+      files: req.files,
       client,
       runner: null,
       tabs: new Set(),
@@ -323,7 +347,7 @@ export class BrowserRuns {
       ended: false,
     };
     this.runs.set(run.id, run);
-    client.send({ ev: "run", id: req.id, run: run.id });
+    client.send({ ev: "run", id: req.id, run: run.id, files: run.files.length });
     const wrong = syntaxError(req.program);
     if (wrong) return this.end(run, { ok: false, error: "program", message: `SyntaxError: ${wrong}` });
     if (!(await this.ask(client.agent, profile))) return this.end(run, { ok: false, error: "denied" });
@@ -388,6 +412,7 @@ export class BrowserRuns {
   private set(run: Run, state: BrowserRunState, why?: string): void {
     run.state = state;
     run.why = why || undefined;
+    this.tabs.picks(run.id, state === "working");
     this.tell(run);
     run.client.send({ ev: "state", run: run.id, state, ...(run.why ? { why: run.why } : {}) });
   }
@@ -482,6 +507,11 @@ export class BrowserRuns {
         return this.page.click(c, call.target);
       case "fill":
         return this.page.fill(c, call.target, call.text);
+      case "upload": {
+        const files = pickFiles(run.files, call.files);
+        await readable(files);
+        return this.page.upload(c, call.target, files);
+      }
       case "type":
         return this.page.type(c, call.text);
       case "key":

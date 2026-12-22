@@ -3,6 +3,7 @@
 // words the program is run in. door.ts, runner.ts, tabs.ts and pageApi.ts do
 // the Electron part. Pure, so test/browserRuns.spec.ts covers it.
 
+import { basename, isAbsolute } from "node:path";
 import { Script } from "node:vm";
 
 import { DEFAULT_PROFILE, SITE_AGENT_KEYS, type BrowserRunState, type SiteAgentKey } from "../../shared/desktopHost.generated";
@@ -22,6 +23,8 @@ export const MAX_PROGRAM = 256 * 1024;
 export const MAX_RUNS = 3;
 export const MAX_CLIENTS = 8;
 export const MAX_TABS = 8;
+/** Files a run may be given to hand to sites (`tab.upload`). */
+export const MAX_FILES = 20;
 /** How long a run may take: what the client asks for, between these. */
 export const RUN_MS = 10 * 60_000;
 export const MIN_RUN_MS = 1_000;
@@ -42,7 +45,7 @@ export const MAX_UNREAD = 32 * 1024 * 1024;
 
 export type DoorRequest =
   | { op: "hello"; v: number; token: string; agent: string }
-  | { op: "run"; id: string; program: string; profile: string; timeout_ms: number }
+  | { op: "run"; id: string; program: string; profile: string; files: string[]; timeout_ms: number }
   | { op: "stop"; run: string };
 
 /** Why a frame was refused (`error`), or a run ended without a value (`done`). */
@@ -52,7 +55,7 @@ export type RunError = "denied" | "program" | "timeout" | "stopped" | "closed" |
 export type DoorEvent =
   | { ev: "hello"; v: number; app: string }
   | { ev: "error"; error: DoorError; id?: string }
-  | { ev: "run"; id: string; run: string }
+  | { ev: "run"; id: string; run: string; files: number }
   | { ev: "state"; run: string; state: BrowserRunState; why?: string }
   | { ev: "log"; run: string; text: string }
   | { ev: "shot"; run: string; name: string; jpeg: string }
@@ -74,6 +77,28 @@ export const OWN_PROFILE = "own";
 export const runMs = (asked: unknown): number =>
   typeof asked === "number" && Number.isFinite(asked) ? Math.max(MIN_RUN_MS, Math.min(MAX_RUN_MS, Math.round(asked))) : RUN_MS;
 
+/** The files a client gives its run: whole paths, each once; null for
+ *  anything else. */
+const filesOf = (v: unknown): string[] | null => {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > MAX_FILES) return null;
+  const ok = v.every((p): p is string => typeof p === "string" && p.length <= 4096 && !p.includes("\0") && isAbsolute(p));
+  return ok ? [...new Set(v as string[])] : null;
+};
+
+/** The paths of the files a program names, among the run's: by whole path, or
+ *  by name when one file has it. A program reaches no other file. */
+export function pickFiles(given: readonly string[], names: readonly string[]): string[] {
+  return names.map((name) => {
+    if (given.includes(name)) return name;
+    const called = given.filter((p) => basename(p) === name);
+    if (called.length === 1) return called[0];
+    if (called.length > 1) throw new RunCallError("missing", `the run has ${called.length} files called "${name}": say which by its whole path`);
+    const has = given.length ? `it has ${given.map((p) => basename(p)).join(", ")}` : "it was given none";
+    throw new RunCallError("missing", `the run wasn't given a file called "${name}" (${has}): name it when starting the run, --file <path>`);
+  });
+}
+
 /** One frame a client sent, as the shape the door uses, or null. */
 export function readDoorRequest(line: string): DoorRequest | null {
   let o: Record<string, unknown> | null;
@@ -91,7 +116,8 @@ export function readDoorRequest(line: string): DoorRequest | null {
     const id = typeof o.id === "string" && CLIENT_ID_RE.test(o.id) ? o.id : null;
     const program = typeof o.program === "string" && o.program.trim() && o.program.length <= MAX_PROGRAM ? o.program : null;
     const profile = o.profile === undefined || o.profile === null ? DEFAULT_PROFILE : o.profile === DEFAULT_PROFILE || o.profile === OWN_PROFILE || (typeof o.profile === "string" && PROFILE_RE.test(o.profile)) ? o.profile : null;
-    return id && program && profile ? { op: "run", id, program, profile, timeout_ms: runMs(o.timeout_ms) } : null;
+    const files = filesOf(o.files);
+    return id && program && profile && files ? { op: "run", id, program, profile, files, timeout_ms: runMs(o.timeout_ms) } : null;
   }
   if (o.op === "stop") return typeof o.run === "string" && ID_RE.test(o.run) ? { op: "stop", run: o.run } : null;
   return null;
@@ -141,6 +167,7 @@ export type RunCall =
   | { op: "look"; tab: number }
   | { op: "click"; tab: number; target: string }
   | { op: "fill"; tab: number; target: string; text: string }
+  | { op: "upload"; tab: number; target: string; files: string[] }
   | { op: "type"; tab: number; text: string }
   | { op: "key"; tab: number; key: SiteAgentKey }
   | { op: "scroll"; tab: number; by: number }
@@ -154,7 +181,8 @@ export type RunCall =
  *  `code`. `password`: the keyboard is in a password field, or the thing is
  *  one. `mafold`: a mafold.com page signed in as the person (`site-signin`).
  *  `refused`: not an address a tab may go to, or a protocol command off the
- *  list. `missing`: nothing in the page is called that. `closed`: the tab
+ *  list. `missing`: nothing in the page is called that, or the
+ *  run has no such file. `closed`: the tab
  *  went. `tabs`: it has as many tabs as a run may. `tab`: the page didn't
  *  give it one. `ended`: the run is over. */
 export type CallError = "call" | "password" | "mafold" | "refused" | "missing" | "closed" | "tabs" | "tab" | "ended" | "failed";
@@ -225,6 +253,11 @@ export function readRunCall(json: unknown): RunCall | null {
       const target = words(o.target, MAX_TARGET);
       const text = typeof o.text === "string" && o.text.length <= MAX_TEXT ? o.text : null;
       return target && text !== null ? { op: "fill", tab, target, text } : null;
+    }
+    case "upload": {
+      const target = words(o.target, MAX_TARGET);
+      const files = Array.isArray(o.files) && o.files.length > 0 && o.files.length <= MAX_FILES && o.files.every((f) => words(f, 4096) !== null) ? (o.files as string[]) : null;
+      return target && files ? { op: "upload", tab, target, files } : null;
     }
     case "type": {
       const text = words(o.text, MAX_TEXT);
@@ -318,8 +351,8 @@ export const grantKey = (agent: string, profile: string): string => `${agent}\n$
 // ── the words the program runs in ───────────────────────────────────────────
 
 /** What a program has, in its own page: `browser` (`open`, `tabs`, `ask`), a
- *  tab for each it opened (`goto`, `look`, `click`, `fill`, `type`, `key`,
- *  `scroll`, `wait`, `read`, `shot`, `cdp`, `close`), `console` and `sleep`.
+ *  tab for each it opened (`goto`, `look`, `click`, `fill`, `upload`, `type`,
+ *  `key`, `scroll`, `wait`, `read`, `shot`, `cdp`, `close`), `console` and `sleep`.
  *  Every call goes out through the preload's `mafoldRun` as JSON, and a call
  *  the shell refused throws an Error with its `code` (`CallError`). */
 export const PRELUDE = `(() => {
@@ -351,6 +384,7 @@ export const PRELUDE = `(() => {
       look: () => on("look"),
       click: (target) => on("click", { target: String(target) }),
       fill: (target, value) => on("fill", { target: String(target), text: String(value) }),
+      upload: (target, files) => on("upload", { target: String(target), files: (Array.isArray(files) ? files : [files]).map(String) }),
       type: (value) => on("type", { text: String(value) }),
       key: (name) => on("key", { key: String(name) }),
       scroll: (by = 600) => on("scroll", { by: Number(by) }),

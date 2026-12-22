@@ -16,7 +16,7 @@ import { webContents as electronWebContents, type WebContents } from "electron";
 import { log } from "../log";
 import type { Shell } from "../shell";
 import { siteSessionOf } from "../siteSessions";
-import { BROWSER_RUN_ASK_MS, sessionOfProfile, type BrowserRunsEvent } from "../../shared/desktopHost.generated";
+import { BROWSER_RUN_ASK_MS, sessionOfProfile, type BrowserRunsEvent, type BrowserRunState } from "../../shared/desktopHost.generated";
 
 const PROTOCOL = "1.3";
 
@@ -35,20 +35,38 @@ interface Held {
   /** Each frame from another site: its id ⇒ its session (frames.ts). */
   frames: Map<string, string>;
   /** The debugger's messages, heard while the run holds the tab. */
-  heard?: (e: unknown, method: string, params: Record<string, unknown>) => void;
+  heard?: (e: unknown, method: string, params: Record<string, unknown>, session?: string) => void;
+  /** A page asking for a file asks the run, not the person (`picks`). */
+  picks: boolean;
+  /** An upload waiting for the page to ask for its file. */
+  waiting?: (asked: FileAsk) => void;
 }
 
 export interface TabRun {
   id: string;
   agent: string;
   profile: string;
+  /** Its tabs are the person's for now unless `working`. */
+  state: BrowserRunState;
+}
+
+/** A page asked for a file: which input, in which frame's session. No input
+ *  when it asked some other way (`showOpenFilePicker`). */
+export interface FileAsk {
+  many: boolean;
+  input?: number;
+  session?: string;
 }
 
 export class AgentTabs {
   private readonly asks = new Map<string, Ask>();
   private readonly held = new Map<WebContents, Held>();
 
-  constructor(private readonly shell: Shell) {}
+  constructor(
+    private readonly shell: Shell,
+    /** A held tab's page asked for a file, and no upload waits for it. */
+    private readonly unanswered: (c: WebContents) => void,
+  ) {}
 
   /** A tab a run holds (siteFreeze.ts leaves its scripts running). */
   holds(c: WebContents): boolean {
@@ -73,7 +91,7 @@ export class AgentTabs {
     const ev: BrowserRunsEvent = { kind: "open", ask, run: run.id, agent: run.agent, profile: run.profile, url, ...(stack ? { stack } : {}) };
     this.shell.emit("browser-runs", JSON.stringify(ev));
     return got.then((c) => {
-      if (c) this.hold(c, run.id);
+      if (c) this.hold(c, run);
       return c;
     });
   }
@@ -110,8 +128,8 @@ export class AgentTabs {
     return siteSessionOf(c.session)?.partition === sessionOfProfile(a.profile) ? c : null;
   }
 
-  private hold(c: WebContents, run: string): void {
-    const h: Held = { run, ours: false, frames: new Map() };
+  private hold(c: WebContents, run: TabRun): void {
+    const h: Held = { run: run.id, ours: false, frames: new Map(), picks: run.state === "working" };
     this.held.set(c, h);
     c.once("destroyed", () => this.held.delete(c));
     c.setBackgroundThrottling(false);
@@ -135,22 +153,63 @@ export class AgentTabs {
    *  auto-attach, flattened, asked again in every frame it attaches. Nothing
    *  waits on the debugger, and no `Runtime.enable` (plan.ts `CDP_ALLOWED`). */
   private followFrames(c: WebContents, h: Held): void {
-    const follow = (session?: string) =>
+    const follow = (session?: string) => {
+      if (h.picks) this.intercept(c, true, session);
       void c.debugger.sendCommand("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, session).catch((err: unknown) => log("browser run: frames not followed:", String(err)));
-    h.heard = (_e, method, params) => {
+    };
+    h.heard = (_e, method, params, session) => {
       if (method === "Target.attachedToTarget") {
         const info = params.targetInfo as { targetId?: string; type?: string } | undefined;
-        const session = params.sessionId;
-        if (info?.type !== "iframe" || typeof info.targetId !== "string" || typeof session !== "string") return;
-        h.frames.set(info.targetId, session);
-        follow(session);
+        const its = params.sessionId;
+        if (info?.type !== "iframe" || typeof info.targetId !== "string" || typeof its !== "string") return;
+        h.frames.set(info.targetId, its);
+        follow(its);
       } else if (method === "Target.detachedFromTarget") {
-        for (const [frame, session] of h.frames) if (session === params.sessionId) h.frames.delete(frame);
+        for (const [frame, its] of h.frames) if (its === params.sessionId) h.frames.delete(frame);
+      } else if (method === "Page.fileChooserOpened") {
+        const input = typeof params.backendNodeId === "number" ? params.backendNodeId : undefined;
+        const asked: FileAsk = { many: params.mode === "selectMultiple", input, session: session || undefined };
+        if (h.waiting) h.waiting(asked);
+        else this.unanswered(c);
       }
     };
     c.debugger.on("message", h.heard);
     c.debugger.once("detach", () => h.frames.clear());
     follow();
+  }
+
+  /** While a run works in its tabs, a page there that asks for a file gets no
+   *  dialog — it would come up over whatever the person is doing — and the
+   *  run answers instead (`fileAsk`). While they are the person's, it does. */
+  picks(run: string, on: boolean): void {
+    for (const [c, h] of this.held) {
+      if (h.run !== run || h.picks === on) continue;
+      h.picks = on;
+      if (c.isDestroyed() || !h.ours) continue;
+      for (const session of [undefined, ...h.frames.values()]) this.intercept(c, on, session);
+    }
+  }
+
+  private intercept(c: WebContents, on: boolean, session?: string): void {
+    const failed = (err: unknown) => log("browser run: file dialogs not taken:", String(err));
+    // Said only to who has `Page` on.
+    if (on) void c.debugger.sendCommand("Page.enable", {}, session).catch(failed);
+    void c.debugger.sendCommand("Page.setInterceptFileChooserDialog", { enabled: on }, session).catch(failed);
+  }
+
+  /** The next time the tab's page asks for a file, or null after `ms`. */
+  fileAsk(c: WebContents, ms: number): Promise<FileAsk | null> {
+    const h = this.held.get(c);
+    if (!h?.ours) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const settle = (asked: FileAsk | null) => {
+        clearTimeout(timer);
+        h.waiting = undefined;
+        resolve(asked);
+      };
+      const timer = setTimeout(() => settle(null), ms);
+      h.waiting = settle;
+    });
   }
 
   /** The run is done with `c`: it is the person's again. */

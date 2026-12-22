@@ -197,7 +197,8 @@ test("the page works its lights", async () => {
   await expect.poll(async () => (await drawnBounds())?.minimized).toBe(false);
   await l.page.evaluate(() => mafoldHost.deskControl?.("close"));
   await expect.poll(deskOpen).toBe(false);
-  expect(await l.page.evaluate(() => window.__desk?.closed)).toBe(true);
+  // The shell knows first; the page that opened it hears a moment later, from another process.
+  await expect.poll(() => l.page.evaluate(() => window.__desk?.closed)).toBe(true);
   // Shut, it can open again.
   await openDrawn();
   await expect.poll(deskOpen).toBe(true);

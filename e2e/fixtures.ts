@@ -151,6 +151,49 @@ export async function startOrigins(): Promise<Origins> {
 <button id="far">Far down</button>`));
       return;
     }
+    // A page that is slow to answer (`?<ms>` busy at a time, a moment between):
+    // what a press does lands late.
+    if (req.url?.startsWith("/agent-slow")) {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<style>button, input { display: block; width: 300px; height: 40px; margin: 8px }</style>
+<button>Elsewhere</button>
+<input id="secret" type="password" aria-label="Password">
+<input id="name" aria-label="Your name">
+<script>
+  const ms = Number(location.search.slice(1));
+  const busy = () => { const until = performance.now() + ms; while (performance.now() < until); setTimeout(busy, 5); };
+  if (ms) busy();
+</script>`));
+      return;
+    }
+    // A site that takes files (browserRuns.spec.ts): an input made on the press
+    // and in no page (the Chrome Web Store's way), one behind its label, one
+    // that takes many, one in a frame from another site; a button that asks
+    // for none.
+    if (req.url === "/agent-upload") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<style>button, label, input { display: block; width: 300px; height: 40px; margin: 8px } iframe { width: 340px; height: 80px }</style>
+<button onclick="const i = document.createElement('input'); i.type = 'file'; i.onchange = () => took('made', i); i.click()">Browse files</button>
+<label>Your photo <input type="file" style="display: none" onchange="took('label', this)"></label>
+<input type="file" id="cv" style="position: absolute; width: 1px; height: 1px; clip-path: inset(50%); margin: -1px" onchange="took('clipped', this)"><label for="cv">Your CV</label>
+<input type="file" multiple aria-label="Attachments" onchange="took('many', this)">
+<button>Nothing here</button>
+<iframe src="${apiOrigin.replace("127.0.0.1", "localhost")}/agent-upload-far"></iframe>
+<script>
+  window.__took = {};
+  const took = async (what, i) => { window.__took[what] = await Promise.all([...i.files].map(async (f) => f.name + "=" + (await f.text()))); };
+</script>`));
+      return;
+    }
+    if (req.url === "/agent-upload-far") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<input type="file" aria-label="Far file" onchange="this.files[0].text().then((t) => { document.getElementById('said').textContent = 'far got ' + this.files[0].name + '=' + t; })">
+<button id="said">nothing yet</button>`));
+      return;
+    }
     // A form whose fields are named only by their labels (httpbin's, 12-20):
     // wrapped in one, pointed at by one, a select inside one, radios.
     if (req.url === "/agent-form") {

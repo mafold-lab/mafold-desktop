@@ -25,6 +25,7 @@ import {
   readDoorRequest,
   readOutcome,
   readRunCall,
+  pickFiles,
   RUN_MS,
   syntaxError,
   wrapProgram,
@@ -39,7 +40,7 @@ describe("the door's frames", () => {
     expect(readDoorRequest(JSON.stringify({ op: "hello", v: 1, token: TOKEN, agent: "no spaces" }))).toBeNull();
 
     const run = readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "return 1" }));
-    expect(run).toEqual({ op: "run", id: "1", program: "return 1", profile: "default", timeout_ms: RUN_MS });
+    expect(run).toEqual({ op: "run", id: "1", files: [], program: "return 1", profile: "default", timeout_ms: RUN_MS });
     expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "return 1", profile: "p-0a1b2c3d", timeout_ms: 5_000 }))).toMatchObject({ profile: "p-0a1b2c3d", timeout_ms: 5_000 });
     expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", profile: "own" }))).toMatchObject({ profile: "own" });
     expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", timeout_ms: 1e12 }))).toMatchObject({ timeout_ms: MAX_RUN_MS });
@@ -49,6 +50,11 @@ describe("the door's frames", () => {
     expect(readDoorRequest(JSON.stringify({ op: "run", id: "has space", program: "x" }))).toBeNull();
 
     expect(readDoorRequest(JSON.stringify({ op: "stop", run: "6f1d2c3b-1111-4222-8333-944445555666" }))).toEqual({ op: "stop", run: "6f1d2c3b-1111-4222-8333-944445555666" });
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x" }))).toMatchObject({ files: [] });
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", files: ["/tmp/a.zip", "/tmp/a.zip"] }))).toMatchObject({ files: ["/tmp/a.zip"] });
+    for (const files of ["/tmp/a.zip", ["a.zip"], ["../a.zip"], [7], Array.from({ length: 21 }, (_, i) => `/tmp/${i}`)]) {
+      expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", files })), JSON.stringify(files)).toBeNull();
+    }
     expect(readDoorRequest(JSON.stringify({ op: "stop", run: "nope" }))).toBeNull();
     expect(readDoorRequest("not json")).toBeNull();
     expect(readDoorRequest("[1,2]")).toBeNull();
@@ -86,6 +92,9 @@ describe("the program's calls", () => {
     expect(call({ op: "click", tab: 7, target: "Sign in" })).toEqual({ op: "click", tab: 7, target: "Sign in" });
     expect(call({ op: "click", tab: 7, target: "" })).toBeNull();
     expect(call({ op: "fill", tab: 7, target: "Email", text: "" })).toEqual({ op: "fill", tab: 7, target: "Email", text: "" });
+    expect(call({ op: "upload", tab: 7, target: "Browse", files: ["a.zip"] })).toEqual({ op: "upload", tab: 7, target: "Browse", files: ["a.zip"] });
+    expect(call({ op: "upload", tab: 7, target: "Browse", files: [] })).toBeNull();
+    expect(call({ op: "upload", tab: 7, target: "Browse", files: [7] })).toBeNull();
     expect(call({ op: "type", tab: 7, text: "" })).toBeNull();
     expect(call({ op: "key", tab: 7, key: "Enter" })).toEqual({ op: "key", tab: 7, key: "Enter" });
     expect(call({ op: "key", tab: 7, key: "F12" })).toBeNull();
@@ -99,6 +108,14 @@ describe("the program's calls", () => {
     expect(call({ op: "eval", tab: 7 })).toBeNull();
     expect(readRunCall("{")).toBeNull();
     expect(readRunCall(42)).toBeNull();
+  });
+
+  it("a program names only the files its run was given", () => {
+    const given = ["/home/o/a.zip", "/home/o/b.txt", "/tmp/b.txt"];
+    expect(pickFiles(given, ["a.zip", "/tmp/b.txt"])).toEqual(["/home/o/a.zip", "/tmp/b.txt"]);
+    for (const [has, name, says] of [[given, "/etc/passwd", "wasn't given"], [given, "../o/a.zip", "wasn't given"], [given, "b.txt", "2 files called"], [[], "a.zip", "given none"]] as const) {
+      expect(() => pickFiles(has, [name]), name).toThrow(says);
+    }
   });
 
   it("lets through no protocol command that reads cookies or storage, or wakes the runtime", () => {
@@ -283,7 +300,7 @@ describe("the door", () => {
     c.send("not json");
     await expect.poll(() => heard.length).toBe(1);
     expect(heard[0][0].agent).toBe("opsdu:claude-code");
-    expect(heard[0][1]).toEqual({ op: "run", id: "7", program: "return 1", profile: "default", timeout_ms: RUN_MS });
+    expect(heard[0][1]).toEqual({ op: "run", id: "7", program: "return 1", files: [], profile: "default", timeout_ms: RUN_MS });
     await expect.poll(() => c.lines.length).toBe(2);
     expect(c.lines[1]).toEqual({ ev: "error", error: "frame" });
 

@@ -8,7 +8,7 @@
 // sites.spec.ts does; the test plays the agent's client.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -214,6 +214,37 @@ test("an agent's own profile: made once and used again, or refused where there a
   expect(used[1]).toBe(used[0]);
 });
 
+// A script can reach a page ahead of the press sent before it (a busy
+// computer): where the keyboard is, is asked once the press has landed.
+test("typing right after a press or a Tab into a password field is refused, however slow the page, awaited or not", async () => {
+  await open();
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(`${origins.api}/agent-slow?20`)});
+     const said = [];
+     const type = () => tab.type("x").then(() => said.push("typed"), (e) => said.push(e.code));
+     for (let i = 0; i < 12; i++) {
+       await tab.click("Elsewhere");
+       await tab.click("Password");
+       await type();
+       await tab.click("Elsewhere");
+       await tab.key("Tab");
+       await type();
+       await tab.click("Elsewhere");
+       tab.click("Password");
+       await type();
+     }
+     await tab.fill("Your name", "hello");
+     return said;`,
+  );
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  expect(d.value).toEqual(Array(36).fill("password"));
+  expect(await inTab("document.getElementById('secret').value")).toBe("");
+  expect(await inTab("document.getElementById('name').value")).toBe("hello");
+});
+
 test("a program opens a tab in the background and works in it: real presses and typing, never a password field", async () => {
   await open();
   const c = await knock();
@@ -301,6 +332,74 @@ test("a field is called what its label says: wrapped in one, pointed at by one, 
   ]);
   expect(v.after).toContain("radio Thick crust = checked");
   await expect.poll(() => inTab("JSON.stringify(window.__sent || null)")).toBe(JSON.stringify({ custname: "Ops", custtel: "555", custemail: "ops@example.com", size: "Small", crust: "thick", coupon: "FREE" }));
+});
+
+test("a program uploads the files its run was given, and no other: whichever input asks, no dialog for the person", async () => {
+  await open();
+  const dir = mkdtempSync(join(tmpdir(), "mafold-upload-"));
+  const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
+  const files = [file("a.txt", "one"), file("b.txt", "two")];
+  const other = file("secret.txt", "not yours");
+  const c = await knock();
+  const run = await start(
+    c,
+    // The frames after our session is on the tab, as in the test below.
+    `const tab = await browser.open(${JSON.stringify(origins.api + "/third")});
+     await tab.goto(${JSON.stringify(origins.api + "/agent-upload")});
+     const code = (p) => p.then(() => "done", (e) => e.code + ": " + e.message);
+     await tab.wait("Browse files");
+     await tab.click("Browse files");
+     await tab.upload("Browse files", "a.txt");
+     await tab.upload("Your photo", ${JSON.stringify(files[1])});
+     await tab.upload("Your CV", "a.txt");
+     await tab.upload("Attachments", ["a.txt", "b.txt"]);
+     const listed = (await tab.look()).items.map((x) => x.role + " " + x.name.replace(/ = .*/, ""));
+     for (let i = 0; i < 40 && !(await tab.look()).items.some((x) => x.name.startsWith("Far file")); i++) await sleep(250);
+     await tab.upload("Far file", "b.txt");
+     const refused = [
+       await code(tab.upload("Browse files", ["a.txt", "b.txt"])),
+       await code(tab.upload("Nothing here", "a.txt")),
+       await code(tab.upload("Browse files", ${JSON.stringify(other)})),
+       await code(tab.cdp("DOM.setFileInputFiles", { files: [${JSON.stringify(other)}] })),
+     ];
+     await sleep(300);
+     const said = (await tab.look()).items.map((x) => x.name).filter((n) => n.startsWith("far got"));
+     await browser.ask("yours");
+     return { refused, said, listed };`,
+    { files },
+  );
+  expect(c.lines.find((x) => x.ev === "run" && x.run === run)).toMatchObject({ files: 2 });
+  await expect.poll(() => c.lines.some((x) => x.ev === "state" && x.state === "needs-you") || !!doneOf(c, run), { timeout: 45_000 }).toBeTruthy();
+  expect(doneOf(c, run), JSON.stringify(doneOf(c, run))).toBeUndefined();
+  expect(await inTab("window.__took")).toEqual({ made: ["a.txt=one"], label: ["b.txt=two"], clipped: ["a.txt=one"], many: ["a.txt=one", "b.txt=two"] });
+  // The press that wasn't an upload: no dialog, and the program hears how.
+  expect(c.lines.filter((x) => x.ev === "log").map((x) => x.text)).toEqual([expect.stringContaining("tab.upload(")]);
+
+  // While the tab is the person's, a page that asks for a file asks them:
+  // handing back takes the dialogs again, which it does by the same switch.
+  await l.app.evaluate(({ webContents }) => {
+    const g = globalThis as unknown as { __switch: unknown[] };
+    g.__switch = [];
+    const tab = webContents.getAllWebContents().filter((w) => w.getType() === "webview").sort((a, b) => b.id - a.id)[0];
+    const real = tab.debugger.sendCommand.bind(tab.debugger);
+    tab.debugger.sendCommand = (method, params, session) => {
+      if (method === "Page.setInterceptFileChooserDialog") g.__switch.push([(params as { enabled: boolean }).enabled, !!session]);
+      return real(method, params, session);
+    };
+  });
+  const control = (to: string) => l.page.evaluate(([id, who]) => (window as unknown as { mafoldHost: { browserRuns: { control(run: string, to: string): void } } }).mafoldHost.browserRuns.control(id, who), [run, to]);
+  await control("agent");
+  const d = await done(c, run);
+  const v = d.value as { refused: string[]; said: string[]; listed: string[] };
+  expect(v.listed.slice(0, 5)).toEqual(["button Browse files", "file Your photo", "file Your CV", "file Attachments", "button Nothing here"]);
+  expect(v.said).toEqual(["far got b.txt=two"]);
+  expect(v.refused).toEqual([
+    expect.stringContaining("takes one file here"),
+    expect.stringContaining("didn't make the page ask for a file"),
+    expect.stringMatching(/^missing: .*a\.txt, b\.txt/),
+    expect.stringContaining("refused: "),
+  ]);
+  expect(await l.app.evaluate(() => (globalThis as unknown as { __switch: unknown[] }).__switch)).toEqual([[true, false], [true, true]]);
 });
 
 test("a look reaches into open shadow roots and every frame, and its refs and words act there — in a tab held out of sight", async () => {
@@ -599,7 +698,20 @@ test("the cli hands a program over through the door: its log, its picture and it
   // As text: the log as it comes, the value last on a line of its own.
   const text = await cli("browser", "run", "-c", `console.log("hi"); return { n: 2 };`);
   const thrown = await cli("browser", "run", "-c", `throw new Error("nope")`);
+  // A file named with --file is one the program may upload.
+  writeFileSync(join(home, "a.txt"), "one");
+  // The frames after our session is on the tab, as in the frames' test above.
+  const upload = `const tab = await browser.open(${JSON.stringify(origins.api + "/third")});
+    await tab.goto(${JSON.stringify(origins.api + "/agent-upload")});
+    await tab.upload("Your photo", "a.txt");
+    await tab.close();
+    return "up";`;
+  const uploaded = await cli("browser", "run", "-c", upload, "--file", join(home, "a.txt"));
+  const absent = await cli("browser", "run", "-c", upload, "--file", join(home, "no.txt"));
   api.close();
+  expect(uploaded.stdout, uploaded.stderr).toBe('result: "up"\n');
+  expect(absent.code).toBe(1);
+  expect(absent.stderr).toContain("no.txt");
   expect(text.code, text.stderr).toBe(0);
   expect(text.stdout).toBe('hi\nresult: {"n":2}\n');
   expect(thrown.code).toBe(1);
