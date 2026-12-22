@@ -160,6 +160,7 @@ if (webOrigin && window.location.origin === webOrigin) {
       ? {
           browserRuns: {
             tab: (ask: string, tab: number | null) => ipcRenderer.send(IPC.browserRunsTab, ask, tab),
+            row: (ask: string, row: unknown) => ipcRenderer.send(IPC.browserRunsRow, ask, row),
             stop: (run: string) => ipcRenderer.send(IPC.browserRunsStop, run),
             control: (run: string, to: "you" | "agent") => ipcRenderer.send(IPC.browserRunsControl, run, to),
           },
@@ -344,6 +345,10 @@ if (webOrigin && window.location.origin === webOrigin) {
               const tabs = e.tabs.filter((t): t is number => typeof t === "number");
               deliver({ kind: "state", run: e.run as string, agent: e.agent as string, profile: e.profile as string, state: e.state as BrowserRunState, ...(str(e.why) ? { why: e.why as string } : {}), tabs });
             } else if (e.kind === "close" && str(e.run) && typeof e.tab === "number") deliver({ kind: "close", run: e.run as string, tab: e.tab });
+            else if (e.kind === "row" && str(e.ask) && str(e.run) && str(e.agent)) {
+              const close = Array.isArray(e.close) ? { close: e.close.filter((id): id is string => typeof id === "string") } : null;
+              deliver({ kind: "row", ask: e.ask as string, run: e.run as string, agent: e.agent as string, ...close });
+            }
           } catch {
             /* a malformed frame is dropped */
           }

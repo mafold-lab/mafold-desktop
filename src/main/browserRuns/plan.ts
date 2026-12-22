@@ -162,6 +162,7 @@ export class LineReader {
 export type RunCall =
   | { op: "open"; url: string; stack?: string }
   | { op: "tabs" }
+  | { op: "row"; close?: string[] }
   | { op: "ask"; why: string }
   | { op: "goto"; tab: number; url: string }
   | { op: "look"; tab: number }
@@ -214,6 +215,9 @@ const tabId = (v: unknown): number | null => (typeof v === "number" && Number.is
 const words = (v: unknown, max: number): string | null => (typeof v === "string" && v.length > 0 && v.length <= max ? v : null);
 /** A tab stack's name, one line, as long as a stack's may be (client-shared
  *  chatStacks `STACK_TITLE_MAX`); "" for none. */
+/** The most tabs one call closes: more than the app holds. */
+const MAX_CLOSE = 500;
+/** A tab stack's name, or "". */
 const stackName = (v: unknown): string => (typeof v === "string" ? v.slice(0, 1000).replace(/\s+/g, " ").trim().slice(0, 64).trim() : "");
 const shotName = (v: unknown): string => (typeof v === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(v) ? v : "");
 
@@ -233,6 +237,11 @@ export function readRunCall(json: unknown): RunCall | null {
     return u ? { op: "open", url: u, ...(stack ? { stack } : {}) } : null;
   }
   if (o.op === "tabs") return { op: "tabs" };
+  if (o.op === "row") {
+    if (o.close === undefined) return { op: "row" };
+    const ids = Array.isArray(o.close) && o.close.length <= MAX_CLOSE && o.close.every((id) => typeof id === "string" && id !== "" && id.length <= 200);
+    return ids ? { op: "row", close: o.close as string[] } : null;
+  }
   if (o.op === "ask") return { op: "ask", why: (typeof o.why === "string" ? o.why : "").replace(/\s+/g, " ").trim().slice(0, 200) };
   const tab = tabId(o.tab);
   if (!tab) return null;
@@ -350,7 +359,8 @@ export const grantKey = (agent: string, profile: string): string => `${agent}\n$
 
 // ── the words the program runs in ───────────────────────────────────────────
 
-/** What a program has, in its own page: `browser` (`open`, `tabs`, `ask`), a
+/** What a program has, in its own page: `browser` (`open`, `tabs`,
+ *  `row`, `close`, `ask`), a
  *  tab for each it opened (`goto`, `look`, `click`, `fill`, `upload`, `type`,
  *  `key`, `scroll`, `wait`, `read`, `shot`, `cdp`, `close`), `console` and `sleep`.
  *  Every call goes out through the preload's `mafoldRun` as JSON, and a call
@@ -400,6 +410,8 @@ export const PRELUDE = `(() => {
   const browser = Object.freeze({
     open: async (url, opts) => tab(await call("open", Object.assign({ url: String(url) }, opts && opts.stack ? { stack: String(opts.stack) } : null))),
     tabs: async () => (await call("tabs")).map(tab),
+    row: async () => (await call("row")).tabs,
+    close: async (what) => (await call("row", { close: [].concat(what).map((t) => String(t && t.id !== undefined ? t.id : t)) })).closed,
     ask: (why) => call("ask", { why: String(why) }),
   });
   return { browser, console, sleep };

@@ -655,11 +655,44 @@ export const BROWSER_RUN_ENDS: readonly BrowserRunState[] = ["done", "failed", "
  *   - `state` — how a run stands now, and its tabs (`<webview>` ids). Sent on
  *     every change, and to a page that starts listening, for each live run.
  *   - `close` — the program closed one of its tabs: close it.
+ *   - `row` — every tab open in the app, the person's too (ops 12-22
+ *     「不管什么tabs agent都能关」): close those `close` names, then answer
+ *     `browserRuns.row(ask, {tabs, closed})`: the tabs open now, and how many
+ *     went. Unanswered within `BROWSER_RUN_ASK_MS`, it's a no.
  */
 export type BrowserRunsEvent =
   | { kind: "open"; ask: string; run: string; agent: string; profile: string; url: string; stack?: string }
   | { kind: "state"; run: string; agent: string; profile: string; state: BrowserRunState; why?: string; tabs: number[] }
-  | { kind: "close"; run: string; tab: number };
+  | { kind: "close"; run: string; tab: number }
+  | { kind: "row"; ask: string; run: string; agent: string; close?: string[] };
+
+/** A tab open in the app, as an agent's program sees it (`browser.row()`). */
+export interface BrowserRowTab {
+  /** What closes it: good until it closes. */
+  id: string;
+  kind: "site" | "app" | "file";
+  /** "" for an app, a file and an incognito tab: that one says nothing of
+   *  where it is, only that it is there. */
+  url: string;
+  title: string;
+  /** The agent that opened it. */
+  by?: string;
+  /** The tab stack that agent opened it for. */
+  stack?: string;
+  /** The browser profile it is in, by name; absent: the default. */
+  profile?: string;
+  /** The one open on its page now. */
+  active?: true;
+  pinned?: true;
+  incognito?: true;
+  /** A run works in it now. */
+  busy?: true;
+}
+
+export interface BrowserRow {
+  tabs: BrowserRowTab[];
+  closed: number;
+}
 
 /** How long a run waits for the page to answer an `open`. */
 export const BROWSER_RUN_ASK_MS = 10_000;
@@ -1534,6 +1567,8 @@ export interface MafoldHost {
      *  (`getWebContentsId()`), or null. Only a tab made after the ask is
      *  taken, in the profile asked for: one the person had is refused. */
     tab(ask: string, tab: number | null): void;
+    /** The answer to a `row`. An older shell has no such method, and never asks. */
+    row?(ask: string, row: BrowserRow): void;
     /** Stop: the program ends at once. Its tabs stay, the person's. */
     stop(run: string): void;
     /** Take over (`you`) or Hand back (`agent`): while the person has a
@@ -1816,6 +1851,7 @@ export const IPC = {
   updateLane: "mafold-host:update-lane",
   siteDataClear: "mafold-host:site-data-clear",
   browserRunsTab: "mafold-host:browser-runs-tab",
+  browserRunsRow: "mafold-host:browser-runs-row",
   browserRunsStop: "mafold-host:browser-runs-stop",
   browserRunsControl: "mafold-host:browser-runs-control",
   siteFreeze: "mafold-host:site-freeze",

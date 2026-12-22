@@ -25,7 +25,7 @@ import { dialog, ipcMain, type WebContents } from "electron";
 import { log } from "../log";
 import { decideSiteNavigation } from "../policy";
 import type { Shell } from "../shell";
-import { DEFAULT_PROFILE, type BrowserRunState, type BrowserRunsEvent } from "../../shared/desktopHost.generated";
+import { DEFAULT_PROFILE, type BrowserRow, type BrowserRunState, type BrowserRunsEvent } from "../../shared/desktopHost.generated";
 import { MAX_LOG_LINE, RUN_CALL, RUN_LOG } from "./channels";
 import { Door, type DoorClient } from "./door";
 import { PageApi } from "./pageApi";
@@ -281,6 +281,11 @@ export class BrowserRuns {
     this.tabs.answer(ask, tab);
   }
 
+  /** `browserRuns.row`: the page's answer to a `row`. */
+  answerRow(ask: string, row: BrowserRow): void {
+    this.tabs.answerRow(ask, row);
+  }
+
   /** `browserRuns.stop`. */
   stop(id: string): void {
     const run = this.runs.get(id);
@@ -481,11 +486,16 @@ export class BrowserRuns {
     // While the person has its tabs, it waits.
     await run.gate.pass();
     if (run.ended) throw new RunCallError("ended");
+    if (call.op === "row") {
+      const row = await this.tabs.row(run, call.close);
+      if (!row) throw new RunCallError("tab", "the page didn't say which tabs are open: the app's page may be older than this");
+      return row;
+    }
     if (call.op === "open") {
       if (this.live(run).length >= MAX_TABS) throw new RunCallError("tabs", `a run has ${MAX_TABS} tabs at most`);
       if (decideSiteNavigation(call.url) !== "allow") throw new RunCallError("refused", `a tab doesn't go to ${call.url}`);
       const c = await this.tabs.open(run, call.url, call.stack);
-      if (!c) throw new RunCallError("tab", "the page didn't open a tab");
+      if (!c) throw new RunCallError("tab", "the page didn't open a tab: the tab row may be full (40 sites at most), browser.row() says what is open and browser.close() makes room");
       if (run.ended) {
         this.tabs.release(c);
         throw new RunCallError("ended");

@@ -85,6 +85,9 @@ describe("the program's calls", () => {
     expect(call({ op: "open", url: "file:///etc/passwd" })).toBeNull();
     expect(call({ op: "open", url: "javascript:alert(1)" })).toBeNull();
     expect(call({ op: "tabs" })).toEqual({ op: "tabs" });
+    expect(call({ op: "row" })).toEqual({ op: "row" });
+    expect(call({ op: "row", close: ["site:2"] })).toEqual({ op: "row", close: ["site:2"] });
+    for (const close of ["site:2", [""], [3], null]) expect(call({ op: "row", close })).toBeNull();
     expect(call({ op: "ask", why: "  Approve the\n passkey " })).toEqual({ op: "ask", why: "Approve the passkey" });
     expect(call({ op: "look", tab: 7 })).toEqual({ op: "look", tab: 7 });
     expect(call({ op: "look", tab: 0 })).toBeNull();

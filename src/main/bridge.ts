@@ -25,7 +25,7 @@ import { SiteRests } from "./siteRest";
 import { searchSuggestions } from "./searchSuggest";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAppearance, readAuthorizeUrl, readBrowserRow, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readSavedCorners, saveWindowCorners } from "./windowCorners";
 import {
   DEFAULT_PROFILE,
@@ -357,6 +357,11 @@ export function registerBridge(
       const a = readRunId(ask);
       const t = tab === null ? null : readTabId(tab);
       if (a && (tab === null || t)) runs.answer(a, t);
+    });
+    on(IPC.browserRunsRow, (_e, ask, row) => {
+      const a = readRunId(ask);
+      const r = readBrowserRow(row);
+      if (a && r) runs.answerRow(a, r);
     });
     on(IPC.browserRunsStop, (_e, run) => {
       const r = readRunId(run);

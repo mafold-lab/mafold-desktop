@@ -196,6 +196,27 @@ test("a tab opened for a tab stack says its name to the page", async () => {
   expect(opens.map((e) => e.stack)).toEqual(["Tokyo flights", undefined]);
 });
 
+// ops 12-22 「不管什么tabs agent都能关」: the program hears every tab open, the
+// person's too, and closes the ones it names; what the page says is cleaned.
+test("a program sees the tabs open in the app, and closes any of them", async () => {
+  await open();
+  await l.page.evaluate(() => {
+    type Row = { tabs: Array<Record<string, unknown>>; closed: number };
+    const host = (window as unknown as { mafoldHost: { on(n: string, cb: (e: Record<string, unknown>) => void): () => void; browserRuns: { row(ask: string, row: Row): void } } }).mafoldHost;
+    let tabs: Row["tabs"] = [1, 2, 3].map((n) => ({ id: `site:${n}`, kind: "site", url: `https://${n}.example/`, title: `${n}`, ...(n === 2 ? { by: "opsdu:claude-code", odd: 1 } : {}) }));
+    host.on("browser-runs", (e) => {
+      if (e.kind !== "row") return;
+      const was = tabs.length;
+      tabs = tabs.filter((t) => !(e.close as string[] | undefined)?.includes(t.id as string));
+      host.browserRuns.row(e.ask as string, { tabs, closed: was - tabs.length });
+    });
+  });
+  const c = await knock();
+  const d = await done(c, await start(c, `const row = await browser.row(); const n = [await browser.close(row[0]), await browser.close(["site:3", "gone"])]; return { row, n, left: (await browser.row()).map((t) => t.id) };`));
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true, value: { n: [1, 1], left: ["site:2"] } });
+  expect((d.value as { row: unknown[] }).row[1]).toEqual({ id: "site:2", kind: "site", url: "https://2.example/", title: "2", by: AGENT });
+});
+
 // A profile of the agent's own: made on macOS, where Mafold's profiles are;
 // said plainly not to be there elsewhere, and nothing runs.
 test("an agent's own profile: made once and used again, or refused where there are none", async () => {

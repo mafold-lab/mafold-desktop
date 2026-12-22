@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type WindowCorners, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, type BrowserRow, type BrowserRowTab, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type WindowCorners, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -157,6 +157,25 @@ export const readAgentName = (v: unknown): string | null => (typeof v === "strin
 
 /** A run, or an ask for a tab (`browser-runs`): ids the shell made. */
 export const readRunId = (v: unknown): string | null => (typeof v === "string" && ID_RE.test(v) ? v : null);
+
+/** The tabs open in the app, as the page says (`browser-runs`, a `row`'s
+ *  answer): each field of the shape it has, nothing else, 500 at most. */
+export function readBrowserRow(v: unknown): BrowserRow | null {
+  const o = v as { tabs?: unknown; closed?: unknown } | null;
+  if (!o || typeof o !== "object" || !Array.isArray(o.tabs) || !Number.isInteger(o.closed)) return null;
+  const tabs = o.tabs.slice(0, 500).flatMap((t: unknown): BrowserRowTab[] => {
+    if (!t || typeof t !== "object") return [];
+    const r = t as Record<string, unknown>;
+    const s = (k: string, max: number) => (typeof r[k] === "string" ? (r[k] as string).slice(0, max) : "");
+    const kind = r.kind;
+    if (!s("id", 200) || (kind !== "site" && kind !== "app" && kind !== "file")) return [];
+    const tab: BrowserRowTab = { id: s("id", 200), kind, url: s("url", 2048), title: s("title", 300) };
+    for (const k of ["by", "stack", "profile"] as const) if (s(k, 100)) tab[k] = s(k, 100);
+    for (const k of ["active", "pinned", "incognito", "busy"] as const) if (r[k] === true) tab[k] = true;
+    return [tab];
+  });
+  return { tabs, closed: o.closed as number };
+}
 
 /** Who has a run's tabs (`browser-runs`). */
 export const readRunControl = (v: unknown): "you" | "agent" | null => (v === "you" || v === "agent" ? v : null);

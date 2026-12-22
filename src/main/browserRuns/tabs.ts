@@ -16,7 +16,7 @@ import { webContents as electronWebContents, type WebContents } from "electron";
 import { log } from "../log";
 import type { Shell } from "../shell";
 import { siteSessionOf } from "../siteSessions";
-import { BROWSER_RUN_ASK_MS, sessionOfProfile, type BrowserRunsEvent, type BrowserRunState } from "../../shared/desktopHost.generated";
+import { BROWSER_RUN_ASK_MS, sessionOfProfile, type BrowserRow, type BrowserRunsEvent, type BrowserRunState } from "../../shared/desktopHost.generated";
 
 const PROTOCOL = "1.3";
 
@@ -60,6 +60,7 @@ export interface FileAsk {
 
 export class AgentTabs {
   private readonly asks = new Map<string, Ask>();
+  private readonly rows = new Map<string, (row: BrowserRow | null) => void>();
   private readonly held = new Map<WebContents, Held>();
 
   constructor(
@@ -96,6 +97,28 @@ export class AgentTabs {
     });
   }
 
+  /** The tabs open in the app, whoever's, once the page has closed those
+   *  `close` names; null unanswered. */
+  row(run: TabRun, close?: string[]): Promise<BrowserRow | null> {
+    const ask = randomUUID();
+    return new Promise((done) => {
+      const settle = (row: BrowserRow | null) => {
+        clearTimeout(timer);
+        this.rows.delete(ask);
+        done(row);
+      };
+      const timer = setTimeout(() => settle(null), BROWSER_RUN_ASK_MS);
+      this.rows.set(ask, settle);
+      const ev: BrowserRunsEvent = { kind: "row", ask, run: run.id, agent: run.agent, ...(close ? { close } : {}) };
+      this.shell.emit("browser-runs", JSON.stringify(ev));
+    });
+  }
+
+  /** The page's answer to a `row` (`browserRuns.row`). */
+  answerRow(ask: string, row: BrowserRow): void {
+    this.rows.get(ask)?.(row);
+  }
+
   /** The page's answer to an ask (`browserRuns.tab`). */
   answer(ask: string, tab: number | null): void {
     const a = this.asks.get(ask);
@@ -108,6 +131,7 @@ export class AgentTabs {
   /** Every ask goes unanswered: nobody shows the tabs any more. */
   dropAsks(): void {
     for (const ask of [...this.asks.keys()]) this.settle(ask, null);
+    for (const settle of [...this.rows.values()]) settle(null);
   }
 
   private settle(ask: string, c: WebContents | null): void {
