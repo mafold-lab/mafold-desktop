@@ -141,7 +141,8 @@ export function readLocale(lang: unknown, strings: unknown): { lang: string; str
  *  on the page, is the shell's to check (sites.ts pageSite). */
 export const readTabId = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
 
-/** `freezeSite(tab, frozen)`: a tab id and a yes or no, nothing else. */
+/** `freezeSite(tab, frozen)`, and `restSite(tab, unseen)`: a tab id and a yes
+ *  or no, nothing else. */
 export const readSiteFreeze = (tab: unknown, frozen: unknown): { tab: number; frozen: boolean } | null => {
   const t = readTabId(tab);
   return t && typeof frozen === "boolean" ? { tab: t, frozen } : null;

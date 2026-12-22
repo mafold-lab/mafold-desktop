@@ -28,7 +28,7 @@ import { DEFAULT_PROFILE, type BrowserRunState, type BrowserRunsEvent } from "..
 import { MAX_LOG_LINE, RUN_CALL, RUN_LOG } from "./channels";
 import { Door, type DoorClient } from "./door";
 import { PageApi } from "./pageApi";
-import { grantKey, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
+import { grantKey, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, OWN_PROFILE, ownProfileName, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
 import { Runner } from "./runner";
 import { AgentTabs } from "./tabs";
 
@@ -120,7 +120,7 @@ export function browserRunsConfirm(shell: Shell): (agent: string, profile: RunPr
     const options = {
       type: "question" as const,
       message: f("desktop.browserRuns.ask", { agent: `@${agent}` }),
-      detail: profile.name ? f("desktop.browserRuns.detailProfile", { profile: profile.name }) : f("desktop.browserRuns.detail"),
+      detail: profile.id === OWN_PROFILE ? f("desktop.browserRuns.detailOwn", { profile: profile.name }) : profile.name ? f("desktop.browserRuns.detailProfile", { profile: profile.name }) : f("desktop.browserRuns.detail"),
       buttons: [f("desktop.browserRuns.allow"), f("desktop.browserRuns.deny")],
       defaultId: 1,
       cancelId: 1,
@@ -238,15 +238,17 @@ export class BrowserRuns {
     for (const run of [...this.runs.values()]) if (run.client === client) this.end(run, { ok: false, error: "stopped" });
   }
 
-  private profile(id: string): RunProfile | null {
+  private profile(id: string, agent: string): RunProfile | null {
     if (id === DEFAULT_PROFILE) return { id, name: "" };
+    // Only named here: it is made once the person said yes (`start`).
+    if (id === OWN_PROFILE) return this.shell.browserProfiles ? { id, name: ownProfileName(agent) } : null;
     const made = this.shell.browserProfiles?.madeProfile(id);
     return made ? { id, name: made.name } : null;
   }
 
   private async start(client: DoorClient, req: Extract<DoorRequest, { op: "run" }>): Promise<void> {
     if (this.runs.size >= MAX_RUNS) return client.send({ ev: "error", error: "busy", id: req.id });
-    const profile = this.profile(req.profile);
+    const profile = this.profile(req.profile, client.agent);
     if (!profile) return client.send({ ev: "error", error: "profile", id: req.id });
     const run: Run = {
       id: randomUUID(),
@@ -269,6 +271,12 @@ export class BrowserRuns {
     if (wrong) return this.end(run, { ok: false, error: "program", message: `SyntaxError: ${wrong}` });
     if (!(await this.ask(client.agent, profile))) return this.end(run, { ok: false, error: "denied" });
     if (run.ended) return;
+    if (profile.id === OWN_PROFILE) {
+      const own = await this.shell.browserProfiles?.agentProfile(client.agent, profile.name);
+      if (!own) return this.end(run, { ok: false, error: "failed", message: "the app has no room for another profile: your owner can delete one in Settings ▸ Connections ▸ Browsers" });
+      if (run.ended) return;
+      run.profile = own;
+    }
     run.timer = setTimeout(() => this.end(run, { ok: false, error: "timeout" }), req.timeout_ms);
     const runner = new Runner((why) => this.end(run, { ok: false, error: "crashed", message: why }));
     run.runner = runner;
@@ -384,7 +392,7 @@ export class BrowserRuns {
     if (call.op === "open") {
       if (this.live(run).length >= MAX_TABS) throw new RunCallError("tabs", `a run has ${MAX_TABS} tabs at most`);
       if (decideSiteNavigation(call.url) !== "allow") throw new RunCallError("refused", `a tab doesn't go to ${call.url}`);
-      const c = await this.tabs.open(run, call.url);
+      const c = await this.tabs.open(run, call.url, call.stack);
       if (!c) throw new RunCallError("tab", "the page didn't open a tab");
       if (run.ended) {
         this.tabs.release(c);

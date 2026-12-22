@@ -61,15 +61,16 @@ export class AgentTabs {
     return this.held.get(c)?.frames ?? new Map();
   }
 
-  /** Ask the page for a tab on `url`: the tab, held for the run, or null. */
-  open(run: TabRun, url: string): Promise<WebContents | null> {
+  /** Ask the page for a tab on `url`, in the tab stack `stack` names: the tab,
+   *  held for the run, or null. */
+  open(run: TabRun, url: string, stack?: string): Promise<WebContents | null> {
     const ask = randomUUID();
     const after = Math.max(0, ...electronWebContents.getAllWebContents().map((w) => w.id));
     const got = new Promise<WebContents | null>((done) => {
       const timer = setTimeout(() => this.settle(ask, null), BROWSER_RUN_ASK_MS);
       this.asks.set(ask, { profile: run.profile, after, timer, done });
     });
-    const ev: BrowserRunsEvent = { kind: "open", ask, run: run.id, agent: run.agent, profile: run.profile, url };
+    const ev: BrowserRunsEvent = { kind: "open", ask, run: run.id, agent: run.agent, profile: run.profile, url, ...(stack ? { stack } : {}) };
     this.shell.emit("browser-runs", JSON.stringify(ev));
     return got.then((c) => {
       if (c) this.hold(c, run.id);

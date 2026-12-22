@@ -66,6 +66,9 @@ const CLIENT_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const TOKEN_RE = /^[0-9a-f]{64}$/;
 /** Mafold's profiles, as `site-profiles` names them. */
 const PROFILE_RE = /^p-[0-9a-f]{8}$/;
+/** The profile that is the agent's own (`--profile own`): made here the first
+ *  time it asks and the person says yes, named after it, signed in nowhere. */
+export const OWN_PROFILE = "own";
 
 /** How long a run may take, from what the client asked. */
 export const runMs = (asked: unknown): number =>
@@ -87,7 +90,7 @@ export function readDoorRequest(line: string): DoorRequest | null {
   if (o.op === "run") {
     const id = typeof o.id === "string" && CLIENT_ID_RE.test(o.id) ? o.id : null;
     const program = typeof o.program === "string" && o.program.trim() && o.program.length <= MAX_PROGRAM ? o.program : null;
-    const profile = o.profile === undefined || o.profile === null ? DEFAULT_PROFILE : o.profile === DEFAULT_PROFILE || (typeof o.profile === "string" && PROFILE_RE.test(o.profile)) ? o.profile : null;
+    const profile = o.profile === undefined || o.profile === null ? DEFAULT_PROFILE : o.profile === DEFAULT_PROFILE || o.profile === OWN_PROFILE || (typeof o.profile === "string" && PROFILE_RE.test(o.profile)) ? o.profile : null;
     return id && program && profile ? { op: "run", id, program, profile, timeout_ms: runMs(o.timeout_ms) } : null;
   }
   if (o.op === "stop") return typeof o.run === "string" && ID_RE.test(o.run) ? { op: "stop", run: o.run } : null;
@@ -131,7 +134,7 @@ export class LineReader {
 // ── the program's calls ─────────────────────────────────────────────────────
 
 export type RunCall =
-  | { op: "open"; url: string }
+  | { op: "open"; url: string; stack?: string }
   | { op: "tabs" }
   | { op: "ask"; why: string }
   | { op: "goto"; tab: number; url: string }
@@ -181,6 +184,9 @@ const url = (v: unknown): string | null => {
 };
 const tabId = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
 const words = (v: unknown, max: number): string | null => (typeof v === "string" && v.length > 0 && v.length <= max ? v : null);
+/** A tab stack's name, one line, as long as a stack's may be (client-shared
+ *  chatStacks `STACK_TITLE_MAX`); "" for none. */
+const stackName = (v: unknown): string => (typeof v === "string" ? v.slice(0, 1000).replace(/\s+/g, " ").trim().slice(0, 64).trim() : "");
 const shotName = (v: unknown): string => (typeof v === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(v) ? v : "");
 
 /** One call of the program's, as JSON from its page, or null. */
@@ -195,7 +201,8 @@ export function readRunCall(json: unknown): RunCall | null {
   if (!o) return null;
   if (o.op === "open") {
     const u = url(o.url);
-    return u ? { op: "open", url: u } : null;
+    const stack = stackName(o.stack);
+    return u ? { op: "open", url: u, ...(stack ? { stack } : {}) } : null;
   }
   if (o.op === "tabs") return { op: "tabs" };
   if (o.op === "ask") return { op: "ask", why: (typeof o.why === "string" ? o.why : "").replace(/\s+/g, " ").trim().slice(0, 200) };
@@ -302,6 +309,9 @@ export function syntaxError(program: string): string | null {
   }
 }
 
+/** What an agent's own profile is called: its handle, without its owner's. */
+export const ownProfileName = (agent: string): string => agent.slice(agent.indexOf(":") + 1);
+
 /** Who may use the browser, where: one answer per agent and profile. */
 export const grantKey = (agent: string, profile: string): string => `${agent}\n${profile}`;
 
@@ -354,7 +364,7 @@ export const PRELUDE = `(() => {
     return t;
   };
   const browser = Object.freeze({
-    open: async (url) => tab(await call("open", { url: String(url) })),
+    open: async (url, opts) => tab(await call("open", Object.assign({ url: String(url) }, opts && opts.stack ? { stack: String(opts.stack) } : null))),
     tabs: async () => (await call("tabs")).map(tab),
     ask: (why) => call("ask", { why: String(why) }),
   });

@@ -5,7 +5,7 @@
 // covers every rule here without Electron or a browser.
 
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
-import type { CookiesSetDetails } from "electron";
+import type { Cookie, CookiesSetDetails } from "electron";
 
 import type { BrowserSite } from "../../shared/desktopHost.generated";
 
@@ -91,6 +91,22 @@ export const expired = (c: Pick<BrowserCookie, "expires">, now: number): boolean
  *  send it. Both setting and removing a cookie go by it. */
 export const cookieUrl = (host: string, path: string, secure: boolean): string =>
   `${secure ? "https" : "http"}://${host.replace(/^\./, "")}${path.startsWith("/") ? path : `/${path}`}`;
+
+/** A cookie a session holds, as the browsers write theirs: what `setDetails`
+ *  takes, so one session's can be set in another. */
+export function asBrowserCookie(c: Cookie): BrowserCookie {
+  const bare = (c.domain ?? "").replace(/^\./, "");
+  return {
+    host: c.hostOnly ? bare : `.${bare}`,
+    name: c.name,
+    value: c.value,
+    path: c.path ?? "/",
+    secure: c.secure === true,
+    httpOnly: c.httpOnly === true,
+    sameSite: c.sameSite ?? "unspecified",
+    ...(c.expirationDate !== undefined ? { expires: c.expirationDate } : null),
+  };
+}
 
 /**
  * What `cookies.set` takes for `c`. A host-only cookie names no domain (naming

@@ -21,6 +21,9 @@ import { DEFAULT_PROFILE, IPC, SITE_INCOGNITO_PARTITION, SITE_PARTITION, type Si
 const PRELOAD_ID = "mafold-site-signin";
 
 let said: SiteSignIn | undefined;
+/** Whether a profile is an agent's own (`mafold browser run --profile own`):
+ *  nothing is lent there, or it would be the person in it. */
+let agentsOwn: (profile: string) => boolean = () => false;
 
 /** Put the sites' preload on a site session (sites.ts, before it shows
  *  anything). Not incognito: nothing is lent there, so nothing need ask. */
@@ -44,7 +47,7 @@ export function lentTo(ses: Session): SiteSignIn["lend"] | undefined {
   // The sites' own session is the default profile (`site-profiles`): left out
   // by its id like any other.
   const profile = where.profile ?? (where.partition === SITE_PARTITION ? DEFAULT_PROFILE : undefined);
-  if (profile && said.skipProfiles.includes(profile)) return null;
+  if (profile && (said.skipProfiles.includes(profile) || agentsOwn(profile))) return null;
   return said.lend;
 }
 
@@ -70,6 +73,7 @@ function answer(shell: Shell, e: IpcMainEvent): { lend: SiteSignIn["lend"] } | n
 }
 
 export function registerSiteSignIn(shell: Shell): void {
+  agentsOwn = (id) => !!shell.browserProfiles?.agentsOwn(id);
   ipcMain.on(IPC.siteSignInTake, (e) => {
     try {
       e.returnValue = answer(shell, e);

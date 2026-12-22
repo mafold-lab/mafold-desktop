@@ -122,6 +122,12 @@ export const HOST_CAPS = [
   // freezes the page (no timers, no scripts) until `freezeSite(tab, false)`,
   // which plays again what it paused. Only the page's own site tabs.
   "site-freeze",
+  // `site-rest` — a site tab behind another for 5 minutes goes still the same
+  // way, until it is looked at: the page says `restSite(tab, true)` when the
+  // tab is out of sight, `restSite(tab, false)` when it is seen. The shell
+  // keeps the time, and a tab that plays sound, may be in a call or has an
+  // agent's run in it keeps going.
+  "site-rest",
   // `browser-runs` — an agent's browser program, run by the shell (flag
   // `browserRuns`, ops 12-12 「egolite…独树一帜的浏览器连接」, agent tabs in
   // your tab row): an agent on this computer hands its whole program over
@@ -555,12 +561,14 @@ export const BROWSER_RUN_ENDS: readonly BrowserRunState[] = ["done", "failed", "
  *     shown or see-through (`opacity: 0`, no pointer). Not `visibility:
  *     hidden`, `display: none` or off the page: Chromium doesn't draw a site
  *     there, and the agent can't see what isn't drawn (e2e browserRuns.spec).
+ *     `stack`: the tab stack it goes in, by name (ops 12-21 「给agent要能创建
+ *     tabStack的功能」).
  *   - `state` — how a run stands now, and its tabs (`<webview>` ids). Sent on
  *     every change, and to a page that starts listening, for each live run.
  *   - `close` — the program closed one of its tabs: close it.
  */
 export type BrowserRunsEvent =
-  | { kind: "open"; ask: string; run: string; agent: string; profile: string; url: string }
+  | { kind: "open"; ask: string; run: string; agent: string; profile: string; url: string; stack?: string }
   | { kind: "state"; run: string; agent: string; profile: string; state: BrowserRunState; why?: string; tabs: number[] }
   | { kind: "close"; run: string; tab: number };
 
@@ -676,6 +684,9 @@ export interface SiteProfileInfo {
   id: string;
   /** "" for the default: the page names it after the account. */
   name: string;
+  /** The agent whose own it is (`mafold browser run --profile own`), by its
+   *  whole username; absent for the person's own. */
+  agent?: string;
   imports: ProfileImport[];
   pins: ProfilePin[];
 }
@@ -1430,6 +1441,9 @@ export interface MafoldHost {
    *  `tab` is the site's `<webview>` (`getWebContentsId()`). False: not one of
    *  the page's site tabs, or it is gone. */
   freezeSite?(tab: number, frozen: boolean): Promise<boolean>;
+  /** `site-rest` only — check the cap; an older shell has no such method.
+   *  `tab` as in `freezeSite`; false for the same reasons. */
+  restSite?(tab: number, unseen: boolean): Promise<boolean>;
   /** `process-metrics` only: see the cap. Empty when the shell can't tell. */
   processMetrics?(): Promise<ProcessRow[]>;
   /** `process-metrics` only: the shell's samples since launch, the last hour, oldest first. */
@@ -1480,6 +1494,9 @@ export interface MafoldHost {
     unimport(id: string, source: string): Promise<boolean>;
     /** The profile's pins, in order: the whole list each time. */
     setPins(id: string, pins: ProfilePin[]): Promise<boolean>;
+    /** The sites the profile holds something of (names and counts, never a
+     *  value), most first. Absent in a shell from before it. */
+    sites?(id: string): Promise<BrowserSite[]>;
   };
   autostart: {
     get(): Promise<boolean>;
@@ -1656,6 +1673,7 @@ export const IPC = {
   browserRunsStop: "mafold-host:browser-runs-stop",
   browserRunsControl: "mafold-host:browser-runs-control",
   siteFreeze: "mafold-host:site-freeze",
+  siteRest: "mafold-host:site-rest",
   browsersList: "mafold-host:browsers-list",
   browsersSites: "mafold-host:browsers-sites",
   browsersImport: "mafold-host:browsers-import",
@@ -1668,6 +1686,7 @@ export const IPC = {
   profilesImport: "mafold-host:profiles-import",
   profilesUnimport: "mafold-host:profiles-unimport",
   profilesSetPins: "mafold-host:profiles-set-pins",
+  profilesSites: "mafold-host:profiles-sites",
   setSiteSignIn: "mafold-host:set-site-signin",
   /** A site's main frame, from the sites' own preload (sync): what to lend it. */
   siteSignInTake: "mafold-host:site-signin-take",

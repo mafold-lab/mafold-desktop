@@ -33,6 +33,9 @@ export interface SavedProfile {
   /** "" for the default. */
   name: string;
   pins: ProfilePin[];
+  /** The agent whose own it is (`mafold browser run --profile own`): it stays
+   *  that agent's whatever the person renames it to. */
+  agent?: string;
 }
 
 /** A browser profile brought into one of Mafold's. */
@@ -89,7 +92,7 @@ export class SiteProfileStore {
         const name = o.id === DEFAULT_PROFILE ? "" : profileName(str(o.name) ? o.name : "");
         if (name === null) continue;
         seen.add(o.id);
-        profiles.push({ id: o.id, name, pins: readPins(o.pins) });
+        profiles.push({ id: o.id, name, pins: readPins(o.pins), ...(o.id !== DEFAULT_PROFILE && str(o.agent) ? { agent: o.agent } : null) });
       }
       if (!seen.has(DEFAULT_PROFILE)) profiles.unshift({ id: DEFAULT_PROFILE, name: "", pins: [] });
       else profiles.sort((a, b) => (a.id === DEFAULT_PROFILE ? -1 : b.id === DEFAULT_PROFILE ? 1 : 0));
@@ -133,12 +136,18 @@ export class SiteProfileStore {
     return this.profiles.filter((p) => p.id !== DEFAULT_PROFILE).map((p) => p.id);
   }
 
-  create(raw: string): SavedProfile | null {
+  /** The profile that is `agent`'s own. */
+  ofAgent(agent: string): SavedProfile | undefined {
+    const p = this.profiles.find((x) => x.agent === agent);
+    return p && this.get(p.id);
+  }
+
+  create(raw: string, agent?: string): SavedProfile | null {
     const name = profileName(raw);
     if (name === null || this.made().length >= MAX_PROFILES) return null;
     let id = this.makeId();
     while (this.has(id)) id = this.makeId();
-    const p: SavedProfile = { id, name, pins: [] };
+    const p: SavedProfile = { id, name, pins: [], ...(agent ? { agent } : null) };
     this.profiles.push(p);
     this.write();
     return { ...p, pins: [] };

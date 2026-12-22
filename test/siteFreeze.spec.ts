@@ -215,6 +215,20 @@ describe("a site tab going still, and back", () => {
     expect(f.isStill(c as never)).toBe(true);
   });
 
+  it("still for two reasons, it runs again when neither holds", async () => {
+    const c = site(7);
+    const f = new SiteFreezes(shell);
+    await f.set(7, true, "unseen");
+    await f.set(7, true);
+    // The page of tabs is back, and this tab is still behind another.
+    await f.set(7, false);
+    expect(f.isStill(c as never)).toBe(true);
+    expect(c.did.filter((d) => d.startsWith("Debugger."))).toEqual(["Debugger.enable", "Debugger.pause"]);
+    await f.set(7, false, "unseen");
+    expect(f.isStill(c as never)).toBe(false);
+    expect(c.did.at(-1)).toBe("unmute");
+  });
+
   it("a debugger it can't have: still paused and muted, and a yes", async () => {
     const c = site(7, { refuse: true });
     const f = new SiteFreezes(shell);

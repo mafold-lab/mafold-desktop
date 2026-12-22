@@ -18,6 +18,7 @@ import { readProcessRows } from "./processMetrics";
 import { isSavedToken } from "./savedFiles";
 import type { Shell } from "./shell";
 import { SiteFreezes } from "./siteFreeze";
+import { SiteRests } from "./siteRest";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
 import { readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
@@ -30,6 +31,7 @@ import {
   type BrowserImportResult,
   type SiteProfileInfo,
   type BrowserProfile,
+  type BrowserSite,
   type BrowserSitesResult,
   type CliInstallResult,
   type CliRollbackCheck,
@@ -315,6 +317,16 @@ export function registerBridge(
     },
     false,
   );
+  // A site tab behind another rests after a while (siteRest.ts).
+  const rests = new SiteRests(shell, freezes);
+  handle<boolean>(
+    IPC.siteRest,
+    (tab, unseen) => {
+      const r = readSiteFreeze(tab, unseen);
+      return r ? rests.set(r.tab, r.frozen) : false;
+    },
+    false,
+  );
 
   // The person's Chrome and Safari logins (browserProfiles/; macOS, where the
   // cap is offered). The page names a profile by an id `list` made and, for
@@ -405,6 +417,14 @@ export function registerBridge(
         return p && list ? browsers.setPins(p, list) : false;
       },
       false,
+    );
+    handle<BrowserSite[]>(
+      IPC.profilesSites,
+      (id) => {
+        const p = readSiteProfileId(id);
+        return p ? browsers.profileSites(p) : [];
+      },
+      [],
     );
   }
 

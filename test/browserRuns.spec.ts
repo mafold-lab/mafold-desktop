@@ -21,6 +21,7 @@ import {
   MAX_PROGRAM,
   MAX_RUN_MS,
   MAX_VALUE,
+  ownProfileName,
   readDoorRequest,
   readOutcome,
   readRunCall,
@@ -40,6 +41,7 @@ describe("the door's frames", () => {
     const run = readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "return 1" }));
     expect(run).toEqual({ op: "run", id: "1", program: "return 1", profile: "default", timeout_ms: RUN_MS });
     expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "return 1", profile: "p-0a1b2c3d", timeout_ms: 5_000 }))).toMatchObject({ profile: "p-0a1b2c3d", timeout_ms: 5_000 });
+    expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", profile: "own" }))).toMatchObject({ profile: "own" });
     expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", timeout_ms: 1e12 }))).toMatchObject({ timeout_ms: MAX_RUN_MS });
     expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "x", profile: "chrome:Default" }))).toBeNull();
     expect(readDoorRequest(JSON.stringify({ op: "run", id: "1", program: "   " }))).toBeNull();
@@ -70,6 +72,10 @@ describe("the program's calls", () => {
 
   it("reads each call, clipped to what the shell takes", () => {
     expect(call({ op: "open", url: "https://example.com/a?b=1" })).toEqual({ op: "open", url: "https://example.com/a?b=1" });
+    expect(call({ op: "open", url: "https://example.com/", stack: "  Tokyo\n flights " })).toEqual({ op: "open", url: "https://example.com/", stack: "Tokyo flights" });
+    expect(call({ op: "open", url: "https://example.com/", stack: "x".repeat(100) })).toMatchObject({ stack: "x".repeat(64) });
+    expect(call({ op: "open", url: "https://example.com/", stack: "  " })).toEqual({ op: "open", url: "https://example.com/" });
+    expect(call({ op: "open", url: "https://example.com/", stack: 7 })).toEqual({ op: "open", url: "https://example.com/" });
     expect(call({ op: "open", url: "file:///etc/passwd" })).toBeNull();
     expect(call({ op: "open", url: "javascript:alert(1)" })).toBeNull();
     expect(call({ op: "tabs" })).toEqual({ op: "tabs" });
@@ -154,6 +160,16 @@ describe("the words a program runs in", () => {
       { op: "tabs" },
     ]);
     for (const c of calls) expect(readRunCall(JSON.stringify(c)), JSON.stringify(c)).not.toBeNull();
+  });
+
+  it("opens a tab into a tab stack by name", async () => {
+    const { calls } = await run(`await browser.open("https://a.example/", { stack: "Tokyo flights" }); await browser.open("https://b.example/", {});`, () => ({ value: 1 }));
+    expect(calls).toEqual([{ op: "open", url: "https://a.example/", stack: "Tokyo flights" }, { op: "open", url: "https://b.example/" }]);
+  });
+
+  it("calls an agent's own profile by its handle", () => {
+    expect(ownProfileName("opsdu:claude-code")).toBe("claude-code");
+    expect(ownProfileName("chatgpt")).toBe("chatgpt");
   });
 
   it("throws what the shell refused with its code, and hands back what the program threw", async () => {

@@ -24,6 +24,7 @@ import {
   type ProfilePin,
   type SiteProfileInfo,
   type BrowserProfile,
+  type BrowserSite,
   type BrowserSitesResult,
   type CliInstallResult,
   type CliRollbackCheck,
@@ -161,6 +162,9 @@ if (webOrigin && window.location.origin === webOrigin) {
     ...(caps.includes("site-freeze")
       ? { freezeSite: (tab: number, frozen: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.siteFreeze, tab, frozen) }
       : null),
+    ...(caps.includes("site-rest")
+      ? { restSite: (tab: number, unseen: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.siteRest, tab, unseen) }
+      : null),
     ...(caps.includes("process-metrics")
       ? {
           processMetrics: (): Promise<ProcessRow[]> => ipcRenderer.invoke(IPC.processMetrics),
@@ -215,6 +219,7 @@ if (webOrigin && window.location.origin === webOrigin) {
               sites === undefined ? ipcRenderer.invoke(IPC.profilesImport, id, source) : ipcRenderer.invoke(IPC.profilesImport, id, source, sites),
             unimport: (id: string, source: string): Promise<boolean> => ipcRenderer.invoke(IPC.profilesUnimport, id, source),
             setPins: (id: string, pins: ProfilePin[]): Promise<boolean> => ipcRenderer.invoke(IPC.profilesSetPins, id, pins),
+            sites: (id: string): Promise<BrowserSite[]> => ipcRenderer.invoke(IPC.profilesSites, id),
           },
         }
       : null),
@@ -275,7 +280,7 @@ if (webOrigin && window.location.origin === webOrigin) {
             const str = (v: unknown) => typeof v === "string";
             const deliver = cb as unknown as (e: BrowserRunsEvent) => void;
             if (e.kind === "open" && str(e.ask) && str(e.run) && str(e.agent) && str(e.profile) && str(e.url)) {
-              deliver({ kind: "open", ask: e.ask as string, run: e.run as string, agent: e.agent as string, profile: e.profile as string, url: e.url as string });
+              deliver({ kind: "open", ask: e.ask as string, run: e.run as string, agent: e.agent as string, profile: e.profile as string, url: e.url as string, ...(str(e.stack) ? { stack: e.stack as string } : {}) });
             } else if (e.kind === "state" && str(e.run) && str(e.agent) && str(e.profile) && (BROWSER_RUN_STATES as readonly unknown[]).includes(e.state) && Array.isArray(e.tabs)) {
               const tabs = e.tabs.filter((t): t is number => typeof t === "number");
               deliver({ kind: "state", run: e.run as string, agent: e.agent as string, profile: e.profile as string, state: e.state as BrowserRunState, ...(str(e.why) ? { why: e.why as string } : {}), tabs });

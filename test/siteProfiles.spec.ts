@@ -49,6 +49,20 @@ describe("the profiles", () => {
     ]);
   });
 
+  it("keeps an agent's own profile that agent's, renamed or not, across a restart", () => {
+    const file = join(dir, "site-profiles.json");
+    const a = new SiteProfileStore(file, ids());
+    expect(a.ofAgent("ops:scout")).toBeUndefined();
+    const own = a.create("scout", "ops:scout")!;
+    a.create("scout"); // the person's, of the same name
+    expect(a.rename(own.id, "Research")).toBe(true);
+    const b = new SiteProfileStore(file);
+    expect(b.ofAgent("ops:scout")).toMatchObject({ id: own.id, name: "Research" });
+    expect(b.ofAgent("ada:scout")).toBeUndefined();
+    b.remove(own.id);
+    expect(b.ofAgent("ops:scout")).toBeUndefined();
+  });
+
   it("never renames or deletes the default, nor takes an empty name", () => {
     const s = new SiteProfileStore(join(dir, "f.json"), ids());
     expect(s.rename(DEFAULT_PROFILE, "Mine")).toBe(false);

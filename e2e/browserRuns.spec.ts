@@ -178,6 +178,42 @@ test("the door is open only while the page listens, and lets in only who has the
   await expect.poll(() => c.closed()).toBe(true);
 });
 
+// ops 12-21 「给agent要能创建tabStack的功能」: the page hears which stack each tab
+// is for; one opened for none says nothing of it.
+test("a tab opened for a tab stack says its name to the page", async () => {
+  await open();
+  const c = await knock();
+  const site = `${origins.api}/agent-site`;
+  const run = await start(
+    c,
+    `await browser.open(${JSON.stringify(site)}, { stack: " Tokyo\\n flights " });
+     await browser.open(${JSON.stringify(site)});
+     return (await browser.tabs()).length;`,
+  );
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true, value: 2 });
+  const opens = (await heard()).filter((e) => e.kind === "open");
+  expect(opens.map((e) => e.stack)).toEqual(["Tokyo flights", undefined]);
+});
+
+// A profile of the agent's own: made on macOS, where Mafold's profiles are;
+// said plainly not to be there elsewhere, and nothing runs.
+test("an agent's own profile: made once and used again, or refused where there are none", async () => {
+  await open();
+  const c = await knock();
+  const program = `const t = await browser.open(${JSON.stringify(`${origins.api}/agent-site`)}); return t.id;`;
+  if (process.platform !== "darwin") {
+    c.send({ op: "run", id: "own", program, profile: "own" });
+    await expect.poll(() => c.lines.find((x) => x.ev === "error")).toMatchObject({ error: "profile", id: "own" });
+    expect((await heard()).filter((e) => e.kind === "open")).toEqual([]);
+    return;
+  }
+  for (let i = 0; i < 2; i++) expect(await done(c, await start(c, program, { profile: "own" }))).toMatchObject({ ok: true });
+  const used = (await heard()).filter((e) => e.kind === "open").map((e) => e.profile as string);
+  expect(used[0]).toMatch(/^p-[0-9a-f]{8}$/);
+  expect(used[1]).toBe(used[0]);
+});
+
 test("a program opens a tab in the background and works in it: real presses and typing, never a password field", async () => {
   await open();
   const c = await knock();

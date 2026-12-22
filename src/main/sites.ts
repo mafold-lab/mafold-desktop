@@ -11,10 +11,12 @@ import { log, redact } from "./log";
 import { appLinkScheme, decideSiteNavigation, originOf, siteAsks, sitePermission, siteQuestion, siteShortcut, siteUserAgent } from "./policy";
 import { guardDownloads, guardPasskeyPicker } from "./security";
 import type { Shell } from "./shell";
+import { gaveMedia } from "./siteCalls";
 import { SiteGrants } from "./siteGrants";
 import { addProfileSession, siteSessionOf } from "./siteSessions";
 import { lendToSession, registerSiteSignIn } from "./siteSignIn";
 import { attachContextMenu } from "./contextMenu";
+import { keepLogins } from "./browserProfiles/keep";
 import { PROFILE_PARTITION_PREFIX, profilePartition, SITE_INCOGNITO_PARTITION, SITE_PARTITION } from "../shared/desktopHost.generated";
 
 let grants: SiteGrants | null = null;
@@ -197,7 +199,11 @@ function guardSiteSession(shell: Shell, partition: string, saved: SiteGrants): S
     const origin = originOf(d.requestingUrl ?? wc.getURL());
     const asks = siteAsks(permission, d.mediaTypes);
     if (!origin || !asks.length) return callback(false);
-    void ask(shell, saved, origin, asks).then(callback);
+    void ask(shell, saved, origin, asks).then((ok) => {
+      // Before the site hears yes: from there it may be a call (siteRest.ts).
+      if (ok && permission === "media" && wc) gaveMedia(wc);
+      callback(ok);
+    });
   });
 
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) => {
@@ -212,6 +218,7 @@ function guardSiteSession(shell: Shell, partition: string, saved: SiteGrants): S
   guardPasskeyPicker(ses, shell);
   guardDownloads(ses, shell);
   lendToSession(ses, partition);
+  if (partition !== SITE_INCOGNITO_PARTITION) keepLogins(ses);
   return ses;
 }
 

@@ -39,12 +39,13 @@ import {
   type BrowserImportResult,
   type BrowserKind,
   type BrowserProfile,
+  type BrowserSite,
   type BrowserSitesResult,
   type ProfilePin,
   type SiteProfileInfo,
 } from "../../shared/desktopHost.generated";
 import { chromeHosts, chromePassword, KeychainRefused, listChromeProfiles, readChromeCookies, type ChromeProfile } from "./chrome";
-import { chromeKey, cookieUrl, expired, groupSites, ofSites, registrableDomain, setDetails, type BrowserCookie } from "./cookies";
+import { asBrowserCookie, chromeKey, cookieUrl, expired, groupSites, ofSites, registrableDomain, setDetails, type BrowserCookie } from "./cookies";
 import { listSafariProfiles, noAccess, readSafariCookies, type SafariProfile } from "./safari";
 import { importKey, SiteProfileStore } from "./profiles";
 import { ProfileStore, type Imported } from "./store";
@@ -66,23 +67,8 @@ const SWEEP_MS = 10 * 60_000;
  *  connection's label: macOS adds `.local`, which says nothing to a person. */
 const machineName = (): string => hostname().replace(/\.local\.?$/i, "") || "Mac";
 
-/** A cookie a session holds, as the browsers write theirs: what `setDetails`
- *  takes, so one session's can be set in another. */
-function asBrowserCookie(c: Electron.Cookie): BrowserCookie {
-  const bare = (c.domain ?? "").replace(/^\./, "");
-  return {
-    host: c.hostOnly ? bare : `.${bare}`,
-    name: c.name,
-    value: c.value,
-    path: c.path ?? "/",
-    secure: c.secure === true,
-    httpOnly: c.httpOnly === true,
-    sameSite: c.sameSite ?? "unspecified",
-    ...(c.expirationDate !== undefined ? { expires: c.expirationDate } : null),
-  };
-}
-
-const sitesHeld = async (ses: Electron.Session): Promise<number> => groupSites((await ses.cookies.get({})).map((c) => ({ host: c.domain ?? "", cookies: 1 }))).length;
+const sitesOf = async (ses: Electron.Session): Promise<BrowserSite[]> => groupSites((await ses.cookies.get({})).map((c) => ({ host: c.domain ?? "", cookies: 1 })));
+const sitesHeld = async (ses: Electron.Session): Promise<number> => (await sitesOf(ses)).length;
 
 export class BrowserProfiles {
   /** Before profiles: each browser profile brought in, a session of its own. */
@@ -252,6 +238,7 @@ export class BrowserProfiles {
     return this.profiles.list().map((p) => ({
       id: p.id,
       name: p.name,
+      ...(p.agent ? { agent: p.agent } : null),
       pins: p.pins,
       imports: this.profiles.importsOf(p.id).map(({ profile: _p, source, ...i }) => {
         const seen = names.get(source);
@@ -269,6 +256,24 @@ export class BrowserProfiles {
     guardProfile(this.shell, p.id);
     log(`site profile ${p.id} made`);
     return { ...p, imports: [] };
+  }
+
+  /** The profile that is `agent`'s own, made the first time: its id, or null
+   *  when there is no room for one (`MAX_PROFILES`). */
+  async agentProfile(agent: string, name: string): Promise<string | null> {
+    await this.ready;
+    const had = this.profiles.ofAgent(agent);
+    if (had) return had.id;
+    const p = this.profiles.create(name, agent);
+    if (!p) return null;
+    guardProfile(this.shell, p.id);
+    log(`site profile ${p.id} made, an agent's own`);
+    return p.id;
+  }
+
+  /** `id` is an agent's own profile (siteSignIn.ts lends it nothing). */
+  agentsOwn(id: string): boolean {
+    return !!this.profiles.get(id)?.agent;
   }
 
   rename(id: string, name: string): boolean {
@@ -297,6 +302,12 @@ export class BrowserProfiles {
 
   setPins(id: string, pins: ProfilePin[]): boolean {
     return this.profiles.setPins(id, pins);
+  }
+
+  /** The sites a profile holds something of, most cookies first. */
+  async profileSites(id: string): Promise<BrowserSite[]> {
+    await this.ready;
+    return this.profiles.has(id) ? sitesOf(this.session(id)) : [];
   }
 
   // ── bringing a browser profile in ────────────────────────────────────────

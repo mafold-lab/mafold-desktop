@@ -71,6 +71,10 @@ export const RESUME_SCRIPT = `(() => {
   return { played };
 })()`;
 
+/** Why a tab is still: it was put away with its page of tabs, or nobody has
+ *  looked at it for a while (siteRest.ts). It runs again when neither holds. */
+export type StillWhy = "away" | "unseen";
+
 interface Still {
   /** Muted before it went still: coming back leaves it muted. */
   wasMuted: boolean;
@@ -104,6 +108,7 @@ const within = <T>(p: Promise<T>): Promise<T | undefined> =>
 
 export class SiteFreezes {
   private still = new Map<WebContents, Still>();
+  private why = new WeakMap<WebContents, Set<StillWhy>>();
   /** One change at a time per tab, in the order the page asked. */
   private queue = new Map<WebContents, Promise<boolean>>();
   private watched = new WeakSet<WebContents>();
@@ -117,11 +122,18 @@ export class SiteFreezes {
 
   /** `freezeSite(tab, frozen)`: false when `tab` isn't a site of the page, or
    *  it went before it was done. Asking twice is asking once. */
-  set(tab: number, frozen: boolean): Promise<boolean> {
+  set(tab: number, frozen: boolean, why: StillWhy = "away"): Promise<boolean> {
     const c = pageSite(this.shell, tab);
     if (!c) return Promise.resolve(false);
     const before = this.queue.get(c) ?? Promise.resolve(true);
-    const next = before.then(() => (frozen ? this.freeze(c) : this.thaw(c))).catch((err: unknown) => {
+    const change = () => {
+      const whys = this.why.get(c) ?? new Set<StillWhy>();
+      this.why.set(c, whys);
+      if (frozen) whys.add(why);
+      else whys.delete(why);
+      return whys.size ? this.freeze(c) : this.thaw(c);
+    };
+    const next = before.then(change).catch((err: unknown) => {
       log("site freeze failed:", String(err));
       return false;
     });
