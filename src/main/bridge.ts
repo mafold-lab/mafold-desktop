@@ -22,16 +22,19 @@ import { showWindowButtons } from "./shellLights";
 import { actOnWindow } from "./windowActions";
 import { SiteFreezes } from "./siteFreeze";
 import { SiteRests } from "./siteRest";
+import { searchSuggestions } from "./searchSuggest";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
 import { readAppearance, readAuthorizeUrl, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readSavedCorners, saveWindowCorners } from "./windowCorners";
 import {
+  DEFAULT_PROFILE,
   IPC,
   type AdoptCheck,
   type AdoptResult,
   type BotRestartResult,
   type BrowserImportResult,
+  type SiteFound,
   type SiteProfileInfo,
   type BrowserProfile,
   type BrowserSite,
@@ -217,7 +220,16 @@ export function registerBridge(
     if (ask) shell.openApps?.answer(e.sender, ask, open === true, always === true);
   });
 
-  handle<boolean>(IPC.siteDataClear, () => clearSiteData(), false);
+  handle<boolean>(
+    IPC.siteDataClear,
+    async () => {
+      // Where they were goes with what they stored.
+      await shell.history?.clear(DEFAULT_PROFILE);
+      shell.browserProfiles?.historyCleared(DEFAULT_PROFILE);
+      return clearSiteData();
+    },
+    false,
+  );
 
   // Settings ▸ Performance (cap `process-metrics`, processMetrics.ts).
   handle<ProcessRow[]>(IPC.processMetrics, () => readProcessRows(shell), []);
@@ -278,6 +290,34 @@ export function registerBridge(
     "failed",
   );
 
+
+  // What an address box completes from (cap `site-history`, siteHistory.ts,
+  // searchSuggest.ts), by browser profile.
+  on(IPC.historyKeep, (_e, v) => {
+    shell.history?.keep(v === true);
+    if (v === true) shell.browserProfiles?.bringHistories();
+  });
+  handle<SiteFound>(
+    IPC.historyFind,
+    (profile, typed) => {
+      const p = readSiteProfileId(profile);
+      return p && typeof typed === "string" && typed.length <= 2048 && shell.history ? shell.history.find(p, typed) : { pages: [] };
+    },
+    { pages: [] },
+  );
+  handle<string[]>(IPC.historySuggest, (typed) => (typeof typed === "string" && shell.history?.keeping ? searchSuggestions(typed, shell.strings.language) : []), []);
+  on(IPC.historyWent, (_e, profile, url) => {
+    const p = readSiteProfileId(profile);
+    if (p && typeof url === "string") shell.history?.went(p, url);
+  });
+  handle<void>(
+    IPC.historyForget,
+    (profile, url, site) => {
+      const p = readSiteProfileId(profile);
+      if (p && typeof url === "string" && url.length <= 8192) return shell.history?.forget(p, url, site === true);
+    },
+    undefined,
+  );
 
   // A site tab's download (cap `site-downloads`, siteDownloads.ts).
   on(IPC.downloadsCancel, (_e, id) => {

@@ -16,8 +16,9 @@ import { SiteGrants } from "./siteGrants";
 import { addProfileSession, siteSessionOf } from "./siteSessions";
 import { lendToSession, registerSiteSignIn } from "./siteSignIn";
 import { attachContextMenu } from "./contextMenu";
+import { recordVisits } from "./siteHistory";
 import { keepLogins } from "./browserProfiles/keep";
-import { PROFILE_PARTITION_PREFIX, profilePartition, SITE_INCOGNITO_PARTITION, SITE_PARTITION } from "../shared/desktopHost.generated";
+import { DEFAULT_PROFILE, PROFILE_PARTITION_PREFIX, profilePartition, SITE_INCOGNITO_PARTITION, SITE_PARTITION } from "../shared/desktopHost.generated";
 
 let grants: SiteGrants | null = null;
 /** What each of the sites' sessions keeps of the person's answers: the sites'
@@ -176,6 +177,12 @@ function guardSite(contents: WebContents, shell: Shell): void {
     else if (key === "back" && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
     else if (key === "forward" && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
   });
+
+  // Its profile's history, never an incognito tab's.
+  const at = siteSessionOf(contents.session);
+  if (shell.history && at && at.partition !== SITE_INCOGNITO_PARTITION) {
+    recordVisits(contents, shell.history, at.profile ?? DEFAULT_PROFILE, () => !!shell.browserRuns?.holds(contents));
+  }
 
   attachContextMenu(contents, shell);
 }

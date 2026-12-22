@@ -275,6 +275,16 @@ export const HOST_CAPS = [
   // `downloads.cancel` stops one, `downloads.retry` tries a failed one again.
   // Never the link or the path.
   "site-downloads",
+  // `site-history` — what an address box completes from (ops 12-22 «地址栏和
+  // 搜索框的联想»): the shell writes down where the sites' tabs go, one history
+  // a browser profile, on this computer only, with what Chrome remembers of the
+  // browser profiles brought in beside it. `history.keep(true)` turns it on:
+  // until the page says so nothing is written and nothing is found. `find`
+  // answers what was typed; `suggest` asks Google for searches, with no cookie
+  // (the page never asks it from an incognito tab, or for an address);
+  // `went` says an address box sent a tab there; `forget` takes a page out.
+  // Never an incognito tab's visits, nor those of an agent's run.
+  "site-history",
   // `update` — the shell's own new version: `on("update")` (checking,
   // downloading, ready, error) and `update` (restart into it, check now). Only
   // the shell has a version to install: the page updates by being the live site.
@@ -317,7 +327,7 @@ export const CHAT_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links",
  *  `notify` as in a conversation's window: the page doesn't turn to Web Push,
  *  and the main window notifies. An agent using a tab, a tab put away, the
  *  sites' sign-in and everything about this computer stay the main window's. */
-export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "site-profiles", "open-app", "window-controls", "window-arrange", "window-corners", "perf-log"];
+export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "site-profiles", "site-history", "open-app", "window-controls", "window-arrange", "window-corners", "perf-log"];
 
 /** One thing for the Desk (`openDesk`, `on("desk-open")`): a link, as a tab of
  *  the sites' own, incognito, or in a browser profile — or a file, which the
@@ -512,6 +522,22 @@ export interface OAuthResult {
 }
 
 export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app" | "site-download";
+
+/** A page of a profile's history (`site-history`), its icon as a `data:` link. */
+export interface SiteVisit {
+  url: string;
+  title: string;
+  icon?: string;
+}
+
+/** What was typed could be (`history.find`). */
+export interface SiteFound {
+  /** Somewhere gone to before that it is the beginning of: `text` starts with
+   *  what was typed (`github.com` for `git`). */
+  complete?: SiteVisit & { text: string };
+  /** The pages it finds, best first, `complete` left out. */
+  pages: SiteVisit[];
+}
 
 /** A site tab's download as it stands (`site-downloads`). */
 export interface SiteDownload {
@@ -1533,6 +1559,20 @@ export interface MafoldHost {
      *  value), most first. Absent in a shell from before it. */
     sites?(id: string): Promise<BrowserSite[]>;
   };
+  /** `site-history` only — check the cap; an older shell has no such object.
+   *  `profile`: a profile's id, `DEFAULT_PROFILE` for the default. */
+  history?: {
+    keep(on: boolean): void;
+    find(profile: string, typed: string): Promise<SiteFound>;
+    /** Google's searches for what was typed; empty when it can't be asked. A
+     *  newer ask ends this one. */
+    suggest(typed: string): Promise<string[]>;
+    /** An address box sent a tab of `profile` to `url`. */
+    went(profile: string, url: string): void;
+    /** Out of the history: the page, and with `site` the completion to its
+     *  site too, until it is gone to again. */
+    forget(profile: string, url: string, site?: boolean): Promise<void>;
+  };
   autostart: {
     get(): Promise<boolean>;
     set(on: boolean): Promise<void>;
@@ -1731,6 +1771,11 @@ export const IPC = {
   profilesUnimport: "mafold-host:profiles-unimport",
   profilesSetPins: "mafold-host:profiles-set-pins",
   profilesSites: "mafold-host:profiles-sites",
+  historyKeep: "mafold-host:history-keep",
+  historyFind: "mafold-host:history-find",
+  historySuggest: "mafold-host:history-suggest",
+  historyWent: "mafold-host:history-went",
+  historyForget: "mafold-host:history-forget",
   setSiteSignIn: "mafold-host:set-site-signin",
   /** A site's main frame, from the sites' own preload (sync): what to lend it. */
   siteSignInTake: "mafold-host:site-signin-take",

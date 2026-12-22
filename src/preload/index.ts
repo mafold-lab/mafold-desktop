@@ -44,6 +44,7 @@ import {
   type ProcessSample,
   type DeskOpen,
   type SiteDownload,
+  type SiteFound,
   type DiagnoseResult,
   type HostCap,
   type HostCommand,
@@ -228,6 +229,17 @@ if (webOrigin && window.location.origin === webOrigin) {
             unimport: (id: string, source: string): Promise<boolean> => ipcRenderer.invoke(IPC.profilesUnimport, id, source),
             setPins: (id: string, pins: ProfilePin[]): Promise<boolean> => ipcRenderer.invoke(IPC.profilesSetPins, id, pins),
             sites: (id: string): Promise<BrowserSite[]> => ipcRenderer.invoke(IPC.profilesSites, id),
+          },
+        }
+      : null),
+    ...(caps.includes("site-history")
+      ? {
+          history: {
+            keep: (on: boolean) => ipcRenderer.send(IPC.historyKeep, on === true),
+            find: (profile: string, typed: string): Promise<SiteFound> => ipcRenderer.invoke(IPC.historyFind, profile, typed),
+            suggest: (typed: string): Promise<string[]> => ipcRenderer.invoke(IPC.historySuggest, typed),
+            went: (profile: string, url: string) => ipcRenderer.send(IPC.historyWent, profile, url),
+            forget: (profile: string, url: string, site?: boolean): Promise<void> => ipcRenderer.invoke(IPC.historyForget, profile, url, site === true),
           },
         }
       : null),

@@ -308,9 +308,9 @@ describe("Chrome's profiles", () => {
     chromeDb(join(base, "Guest Profile", "Cookies"), []);
     chromeDb(join(base, "System Profile", "Cookies"), []);
     expect(listChromeProfiles(home)).toEqual([
-      { dir: "Default", name: "Person 1", cookies: join(base, "Default", "Network", "Cookies") },
-      { dir: "Profile 2", name: "Work", email: "me@work.example", cookies: join(base, "Profile 2", "Cookies") },
-      { dir: "Profile 10", name: "Profile 10", cookies: join(base, "Profile 10", "Cookies") },
+      { dir: "Default", name: "Person 1", cookies: join(base, "Default", "Network", "Cookies"), history: join(base, "Default", "History"), icons: join(base, "Default", "Favicons") },
+      { dir: "Profile 2", name: "Work", email: "me@work.example", cookies: join(base, "Profile 2", "Cookies"), history: join(base, "Profile 2", "History"), icons: join(base, "Profile 2", "Favicons") },
+      { dir: "Profile 10", name: "Profile 10", cookies: join(base, "Profile 10", "Cookies"), history: join(base, "Profile 10", "History"), icons: join(base, "Profile 10", "Favicons") },
     ]);
   });
 

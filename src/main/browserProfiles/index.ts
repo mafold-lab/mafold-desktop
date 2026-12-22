@@ -22,7 +22,7 @@
 // work. One import of a profile at a time, and a second one asked meanwhile
 // says `busy` rather than racing it; an import waits for a sync under way.
 
-import { mkdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { app, safeStorage, session as electronSession } from "electron";
@@ -31,6 +31,7 @@ import { log } from "../log";
 import type { Shell } from "../shell";
 import { hasProfileSession } from "../siteSessions";
 import { forgetProfile, guardProfile } from "../sites";
+import { urlHost } from "../siteHistoryFind";
 import {
   DEFAULT_PROFILE,
   profilePartition,
@@ -46,6 +47,7 @@ import {
 } from "../../shared/desktopHost.generated";
 import { chromeHosts, chromePassword, KeychainRefused, listChromeProfiles, readChromeCookies, type ChromeProfile } from "./chrome";
 import { asBrowserCookie, chromeKey, cookieUrl, expired, groupSites, ofSites, registrableDomain, setDetails, type BrowserCookie } from "./cookies";
+import { readChromeHistory, readChromeIcons } from "./chromeHistory";
 import { listSafariProfiles, noAccess, readSafariCookies, type SafariProfile } from "./safari";
 import { importKey, SiteProfileStore } from "./profiles";
 import { ProfileStore, type Imported } from "./store";
@@ -62,6 +64,10 @@ const nowSeconds = (): number => Math.floor(Date.now() / 1000);
 const FIRST_SYNC_MS = 10_000;
 /** Every profile is synced this often too, in case a write wasn't seen. */
 const SWEEP_MS = 10 * 60_000;
+
+/** Chrome's history is read again this often, and only if it was written since:
+ *  it can be a hundred megabytes to copy. */
+const HISTORY_MS = 60 * 60_000;
 
 /** This computer's name as the network knows it ("MacBook-Pro-4"), for the
  *  connection's label: macOS adds `.local`, which says nothing to a person. */
@@ -85,6 +91,9 @@ export class BrowserProfiles {
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly lastStart = new Map<string, number>();
+  /** Each import's Chrome history: when it was read, and the file's own time then. */
+  private readonly broughtAt = new Map<string, { at: number; mtime: number }>();
+  private bringing: Promise<void> | null = null;
   /** The merge of the old sessions into the default, once. */
   private readonly ready: Promise<void>;
   /** Chrome's cookie key, once the Keychain (or the sealed copy) gave it. A
@@ -109,6 +118,7 @@ export class BrowserProfiles {
         for (const i of this.profiles.allImports()) this.follow(i.profile, i.source);
         setInterval(() => {
           for (const i of this.profiles.allImports()) this.schedule(importKey(i.profile, i.source));
+          this.bringHistories();
         }, SWEEP_MS);
       });
     }, FIRST_SYNC_MS);
@@ -294,6 +304,8 @@ export class BrowserProfiles {
       this.copies.delete(k);
     }
     await forgetProfile(id);
+    await this.shell.history?.clear(id);
+    this.historyCleared(id);
     this.profiles.remove(id);
     this.dropKeyIfUnused();
     log(`site profile ${id} deleted`);
@@ -398,6 +410,7 @@ export class BrowserProfiles {
     this.copies.set(k, copies);
     this.lastStart.set(k, Date.now());
     this.follow(profile, source, false);
+    this.bringHistories();
     log(`browser profile ${source} into ${profile}: ${set} cookies of ${came.size} sites in, ${refused} refused, ${undecrypted} not decrypted (${await sitesHeld(ses)} sites held)`);
     return { ok: true, sites: came.size, cookies: set, at };
   }
@@ -537,9 +550,59 @@ export class BrowserProfiles {
     await ses.cookies.flushStore();
     this.profiles.deleteImport(profile, source);
     this.copies.delete(k);
+    this.broughtAt.delete(k);
+    await this.shell.history?.unbring(profile, source);
     this.dropKeyIfUnused();
     log(`browser profile ${source} out of ${profile}: ${out.length} cookies out`);
     return true;
+  }
+
+  // ── where Chrome has been (siteHistory.ts) ───────────────────────────────
+
+  /** Bring in what Chrome remembers of every Chrome profile brought in, where
+   *  it was written since the last time, once an hour at most. Only while the
+   *  page has the history on. A history that can't be read costs the
+   *  suggestions, never the logins. */
+  bringHistories(): void {
+    if (this.bringing || !this.shell.history?.keeping) return;
+    this.bringing = (async () => {
+      await this.ready;
+      const chrome = new Map(listChromeProfiles(this.home).map((p) => [`chrome:${p.dir}`, p]));
+      for (const i of this.profiles.allImports()) {
+        const from = chrome.get(i.source);
+        if (from) await this.bringHistory(i.profile, i.source, from, i.sites);
+      }
+    })()
+      .catch((err: unknown) => log("chrome history not brought:", String(err)))
+      .finally(() => (this.bringing = null));
+  }
+
+  private async bringHistory(profile: string, source: string, from: ChromeProfile, only?: string[]): Promise<void> {
+    const history = this.shell.history;
+    const k = importKey(profile, source);
+    try {
+      const mtime = Math.max(...[from.history, `${from.history}-wal`, `${from.history}-journal`].map((f) => statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 0));
+      const had = this.broughtAt.get(k);
+      if (!history || !mtime || (had && (had.mtime === mtime || Date.now() - had.at < HISTORY_MS))) return;
+      const want = only && new Set(only);
+      const pages = await readChromeHistory(from.history, want && ((host) => want.has(registrableDomain(host))));
+      const icons = await readChromeIcons(from.icons, new Set(pages.map((p) => urlHost(p.url)))).catch((err: unknown) => {
+        log(`browser profile ${k}: icons not read:`, String(err));
+        return new Map<string, string>();
+      });
+      // Taken out meanwhile: it stays out.
+      if (!this.profiles.imported(profile, source)) return;
+      await history.bring(profile, source, pages, icons);
+      this.broughtAt.set(k, { at: Date.now(), mtime });
+      log(`browser profile ${k}: ${pages.length} pages of history in, ${icons.size} icons`);
+    } catch (err) {
+      log(`browser profile ${k}: history not read:`, String(err));
+    }
+  }
+
+  /** `profile`'s history was cleared: Chrome's comes in again next time. */
+  historyCleared(profile: string): void {
+    for (const k of [...this.broughtAt.keys()]) if (k.startsWith(`${profile}>`)) this.broughtAt.delete(k);
   }
 
   openFullDiskAccess(): void {

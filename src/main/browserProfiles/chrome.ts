@@ -26,6 +26,9 @@ export interface ChromeProfile {
   email?: string;
   /** Its cookie database. */
   cookies: string;
+  /** Where it has been, and those sites' icons: databases of their own. */
+  history: string;
+  icons: string;
 }
 
 type InfoCache = Record<string, { name?: unknown; user_name?: unknown }>;
@@ -63,7 +66,7 @@ export function listChromeProfiles(home: string): ChromeProfile[] {
     const i = info[dir] ?? {};
     const name = typeof i.name === "string" && i.name.trim() ? i.name.trim() : dir;
     const email = typeof i.user_name === "string" && i.user_name.trim() ? i.user_name.trim() : undefined;
-    out.push({ dir, name, ...(email ? { email } : null), cookies });
+    out.push({ dir, name, ...(email ? { email } : null), cookies, history: join(base, dir, "History"), icons: join(base, dir, "Favicons") });
   }
   return out;
 }

@@ -24,6 +24,7 @@ import { PendingAuth } from "./oauth";
 import { appLinkScheme, isExternalUrl } from "./policy";
 import { SiteDownloads } from "./siteDownloads";
 import { siteSessionOf } from "./siteSessions";
+import type { SiteHistory } from "./siteHistory";
 import type { PerfLog } from "./perfLog";
 import type { ProcessSampler } from "./processMetrics";
 import { IPC, SITE_INCOGNITO_PARTITION, type HostEventEnvelope, type HostEventName, type OpenFileResult, type ProfileLink, type UnreadSummary } from "../shared/desktopHost.generated";
@@ -53,6 +54,8 @@ export class Shell {
   browserProfiles: BrowserProfiles | null = null;
   /** The files the page handed over to save, by token (savedFiles.ts). */
   savedFiles: SavedFiles | null = null;
+  /** Where the sites' tabs have been, by browser profile (siteHistory.ts). */
+  history: SiteHistory | null = null;
   /** What the sites' tabs are downloading, told to the page (siteDownloads.ts). */
   readonly siteDownloads = new SiteDownloads(this);
   quitting = false;
