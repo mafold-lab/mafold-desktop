@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Mafold Browser Import",
+  "version": "0.2.0",
+  "description": "Hands Chrome's sign-ins to the Mafold app on this computer, for the sites you allow. They never leave your computer.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8KnV7Fcyh6tiUinGvQFmB1qvGFDKtrWOAQPyr6S39LqOMerUGIz1Cq0mn3/SVXjQWcUrMkiFDjUczqA+eCZFxtDbT93iCvZm1Z1jhrqStXI8hVaezbbVYRXUlsoAD09vIFjajf80VJmvfGXtkgWJ5vE91d0eApLqUZ1qou/du9MzLu27WyuCzD5/uZ09ACud/OMC55zG/QUTpfeqmLk76K1Knn2wkJIRMV/N3utO6QnURpVpDjbQgI71uWrimt7QXDMmS48wZWda805sNJh+9a2aj9JLQVtk6Zg+bmmixQER596kp3gfkZSC8O6vsBaDp/6jxJtVZTAx8z2tP0MdNQIDAQAB",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": ["cookies", "nativeMessaging", "storage", "alarms"],
+  "optional_host_permissions": ["*://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Mafold Browser Import",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  }
+}
