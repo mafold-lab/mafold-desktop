@@ -285,6 +285,16 @@ export const HOST_CAPS = [
   // `went` says an address box sent a tab there; `forget` takes a page out.
   // Never an incognito tab's visits, nor those of an agent's run.
   "site-history",
+  // `site-logins` (macOS) — the passwords Mafold's browser keeps (ops 12-22
+  // «password的记忆和填充»), sealed, one list a browser profile, on this
+  // computer only. `logins.keep(true)` turns it on. `on("site-login")` then says
+  // when a sign-in field was pressed that the shell has logins for (`fill` puts
+  // one in), and when someone signed in with one it hasn't (`save`).
+  // `profiles.passwords` brings a Chrome profile's in and keeps them in step.
+  // The page never gets a password: `show` puts one on screen in the shell's
+  // own dialog, after Touch ID. Never an incognito tab, an agent's own profile,
+  // or a tab an agent's run holds.
+  "site-logins",
   // `update` — the shell's own new version: `on("update")` (checking,
   // downloading, ready, error) and `update` (restart into it, check now). Only
   // the shell has a version to install: the page updates by being the live site.
@@ -521,7 +531,7 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app" | "site-download";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app" | "site-download" | "site-login";
 
 /** A page of a profile's history (`site-history`), its icon as a `data:` link. */
 export interface SiteVisit {
@@ -538,6 +548,25 @@ export interface SiteFound {
   /** The pages it finds, best first, `complete` left out. */
   pages: SiteVisit[];
 }
+
+/** A login the shell keeps (`site-logins`), as the page knows it: never its
+ *  password. */
+export interface SiteLogin {
+  id: string;
+  /** `github.com` */
+  site: string;
+  user: string;
+  from: "mafold" | "chrome";
+}
+
+/** `on("site-login")`. `tab`: the site's `<webview>`'s `getWebContentsId()`. */
+export type SiteLoginEvent =
+  /** A sign-in field was pressed. `box`: where it is in the tag, in px. */
+  | { kind: "offer"; id: string; tab: number; box: { x: number; y: number; width: number; height: number }; logins: SiteLogin[] }
+  /** The person went on without it: put the list away. */
+  | { kind: "away"; tab: number }
+  /** Signed in with one that isn't kept, or (`update`) another password. */
+  | { kind: "save"; id: string; tab: number; site: string; user: string; update: boolean };
 
 /** A site tab's download as it stands (`site-downloads`). */
 export interface SiteDownload {
@@ -682,6 +711,8 @@ export type BrowserImportResult =
   | { ok: true; sites: number; cookies: number; at: number }
   | { ok: false; error: BrowserError; detail?: string };
 
+export type BrowserPasswordsResult = { ok: true; count: number } | { ok: false; error: BrowserError };
+
 export type BrowserSitesResult = { ok: true; sites: BrowserSite[] } | { ok: false; error: BrowserError; detail?: string };
 
 /** What the sites' tabs are lent (`site-signin`): client-shared
@@ -731,6 +762,8 @@ export interface ProfileImport {
   /** The ones picked in Choose sites; absent = all of them. */
   sites?: string[];
   synced_at?: number;
+  /** `site-logins`: its passwords are brought in too, this many now. */
+  passwords?: number;
 }
 
 /** One of Mafold's browser profiles (`profiles.list`), the default first. */
@@ -1452,6 +1485,8 @@ export interface MafoldHost {
   on(ev: "browser-runs", cb: (e: BrowserRunsEvent) => void): () => void;
   /** `site-downloads`: a site tab's download began, moved or ended. */
   on(ev: "site-download", cb: (d: SiteDownload) => void): () => void;
+  /** `site-logins`: a site tab's sign-in form (`SiteLoginEvent`). */
+  on(ev: "site-login", cb: (e: SiteLoginEvent) => void): () => void;
   /** `chat-window-fold`: the conversations in windows of their own. */
   on(ev: "chat-windows", cb: (convIds: string[]) => void): () => void;
   /** `chat-window-fold`: a window is coming back; answer `foldChatWindowTo`. */
@@ -1553,11 +1588,30 @@ export interface MafoldHost {
     /** Stop keeping `source` in step, and take out of `id` the logins that
      *  came from it and haven't changed here since. */
     unimport(id: string, source: string): Promise<boolean>;
+    /** `site-logins`: bring a Chrome import's passwords in and keep them in
+     *  step, or (`on` false) take them out. Absent in a shell from before it. */
+    passwords?(id: string, source: string, on: boolean): Promise<BrowserPasswordsResult>;
     /** The profile's pins, in order: the whole list each time. */
     setPins(id: string, pins: ProfilePin[]): Promise<boolean>;
     /** The sites the profile holds something of (names and counts, never a
      *  value), most first. Absent in a shell from before it. */
     sites?(id: string): Promise<BrowserSite[]>;
+  };
+  /** `site-logins` only — check the cap; an older shell has no such object. */
+  logins?: {
+    keep(on: boolean): void;
+    /** The login picked from an offer, into the form it was made for. */
+    fill(offer: string, login: string): Promise<boolean>;
+    /** The answer to a `save`. False: it couldn't be kept. */
+    save(ask: string, answer: "save" | "no" | "never"): Promise<boolean>;
+    /** A profile's logins, and the sites it never asks about. */
+    list(profile: string): Promise<{ logins: SiteLogin[]; never: string[] }>;
+    /** On screen in the shell's own dialog, after Touch ID or the Mac's
+     *  password; false when that was refused. */
+    show(profile: string, login: string): Promise<boolean>;
+    remove(profile: string, login: string): Promise<boolean>;
+    /** Ask about a `never` site again. */
+    allow(profile: string, site: string): Promise<boolean>;
   };
   /** `site-history` only — check the cap; an older shell has no such object.
    *  `profile`: a profile's id, `DEFAULT_PROFILE` for the default. */
@@ -1771,6 +1825,18 @@ export const IPC = {
   profilesUnimport: "mafold-host:profiles-unimport",
   profilesSetPins: "mafold-host:profiles-set-pins",
   profilesSites: "mafold-host:profiles-sites",
+  profilesPasswords: "mafold-host:profiles-passwords",
+  loginsKeep: "mafold-host:logins-keep",
+  loginsFill: "mafold-host:logins-fill",
+  loginsSave: "mafold-host:logins-save",
+  loginsList: "mafold-host:logins-list",
+  loginsShow: "mafold-host:logins-show",
+  loginsRemove: "mafold-host:logins-remove",
+  loginsAllow: "mafold-host:logins-allow",
+  /** Between a site's main frame (the sites' own preload) and the shell. */
+  siteLogin: "mafold-host:site-login",
+  siteLoginAsk: "mafold-host:site-login-ask",
+  siteLoginFill: "mafold-host:site-login-fill",
   historyKeep: "mafold-host:history-keep",
   historyFind: "mafold-host:history-find",
   historySuggest: "mafold-host:history-suggest",

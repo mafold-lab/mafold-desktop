@@ -25,6 +25,7 @@ import { appLinkScheme, isExternalUrl } from "./policy";
 import { SiteDownloads } from "./siteDownloads";
 import { siteSessionOf } from "./siteSessions";
 import type { SiteHistory } from "./siteHistory";
+import type { SiteLogins } from "./siteLogins";
 import type { PerfLog } from "./perfLog";
 import type { ProcessSampler } from "./processMetrics";
 import { IPC, SITE_INCOGNITO_PARTITION, type HostEventEnvelope, type HostEventName, type OpenFileResult, type ProfileLink, type UnreadSummary } from "../shared/desktopHost.generated";
@@ -56,6 +57,8 @@ export class Shell {
   savedFiles: SavedFiles | null = null;
   /** Where the sites' tabs have been, by browser profile (siteHistory.ts). */
   history: SiteHistory | null = null;
+  /** The passwords the sites' tabs are offered (siteLogins/). */
+  logins: SiteLogins | null = null;
   /** What the sites' tabs are downloading, told to the page (siteDownloads.ts). */
   readonly siteDownloads = new SiteDownloads(this);
   quitting = false;

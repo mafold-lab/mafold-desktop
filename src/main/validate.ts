@@ -67,7 +67,7 @@ export const readPageRect = (v: unknown): PageRect | null => {
 };
 
 export const readEventName = (v: unknown): HostEventName | null =>
-  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "browser-runs" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" || v === "site-download" ? v : null;
+  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "browser-runs" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" || v === "site-download" || v === "site-login" ? v : null;
 
 /** `openDesk`: the page's `DeskOpen`, as JSON — passed on as it came, once it
  *  is the shape and size of one. What the file tab holds is the Desk's page's

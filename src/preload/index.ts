@@ -44,6 +44,9 @@ import {
   type ProcessSample,
   type DeskOpen,
   type SiteDownload,
+  type SiteLogin,
+  type SiteLoginEvent,
+  type BrowserPasswordsResult,
   type SiteFound,
   type DiagnoseResult,
   type HostCap,
@@ -227,8 +230,24 @@ if (webOrigin && window.location.origin === webOrigin) {
             import: (id: string, source: string, sites?: string[]): Promise<BrowserImportResult> =>
               sites === undefined ? ipcRenderer.invoke(IPC.profilesImport, id, source) : ipcRenderer.invoke(IPC.profilesImport, id, source, sites),
             unimport: (id: string, source: string): Promise<boolean> => ipcRenderer.invoke(IPC.profilesUnimport, id, source),
+            ...(caps.includes("site-logins")
+              ? { passwords: (id: string, source: string, on: boolean): Promise<BrowserPasswordsResult> => ipcRenderer.invoke(IPC.profilesPasswords, id, source, on === true) }
+              : null),
             setPins: (id: string, pins: ProfilePin[]): Promise<boolean> => ipcRenderer.invoke(IPC.profilesSetPins, id, pins),
             sites: (id: string): Promise<BrowserSite[]> => ipcRenderer.invoke(IPC.profilesSites, id),
+          },
+        }
+      : null),
+    ...(caps.includes("site-logins")
+      ? {
+          logins: {
+            keep: (on: boolean) => ipcRenderer.send(IPC.loginsKeep, on === true),
+            fill: (offer: string, login: string): Promise<boolean> => ipcRenderer.invoke(IPC.loginsFill, offer, login),
+            save: (ask: string, answer: "save" | "no" | "never"): Promise<boolean> => ipcRenderer.invoke(IPC.loginsSave, ask, answer),
+            list: (profile: string): Promise<{ logins: SiteLogin[]; never: string[] }> => ipcRenderer.invoke(IPC.loginsList, profile),
+            show: (profile: string, login: string): Promise<boolean> => ipcRenderer.invoke(IPC.loginsShow, profile, login),
+            remove: (profile: string, login: string): Promise<boolean> => ipcRenderer.invoke(IPC.loginsRemove, profile, login),
+            allow: (profile: string, site: string): Promise<boolean> => ipcRenderer.invoke(IPC.loginsAllow, profile, site),
           },
         }
       : null),
@@ -256,6 +275,16 @@ if (webOrigin && window.location.origin === webOrigin) {
           try {
             const l = JSON.parse(p) as { profile?: unknown; url?: unknown };
             if (typeof l.profile === "string" && typeof l.url === "string") (cb as unknown as (l: ProfileLink) => void)({ profile: l.profile, url: l.url });
+          } catch {
+            /* a malformed frame is dropped */
+          }
+        });
+      }
+      if (name === "site-login") {
+        return subscribe(name, (p) => {
+          if (typeof p !== "string") return;
+          try {
+            (cb as unknown as (e: SiteLoginEvent) => void)(JSON.parse(p) as SiteLoginEvent);
           } catch {
             /* a malformed frame is dropped */
           }

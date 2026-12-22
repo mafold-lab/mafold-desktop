@@ -5,10 +5,12 @@
 // only a mafold.com document of a session that lends, and this writes it into
 // the document's own storage (client-shared/browserSignIn.ts `applyLend`).
 // Everything else gets nothing, and nothing here is reachable from the site.
+// The sign-in forms' passwords (cap `site-logins`) are loginForms.ts's.
 
 import { ipcRenderer } from "electron";
 
 import { applyLend, type Lend } from "../shared/browserSignIn.generated";
+import { watchLogins } from "./loginForms";
 import { IPC } from "../shared/desktopHost.generated";
 
 try {
@@ -25,4 +27,10 @@ try {
   }
 } catch {
   // No storage (a sandboxed frame, an opaque origin): nothing to sign in.
+}
+
+try {
+  watchLogins(ipcRenderer);
+} catch {
+  // The page goes on without its passwords.
 }

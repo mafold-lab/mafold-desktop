@@ -110,6 +110,7 @@ export class SiteProfileStore {
           imported_sites: o.imported_sites,
           ...(sites ? { sites } : null),
           ...(typeof o.synced_at === "number" ? { synced_at: o.synced_at } : null),
+          ...(o.passwords === true ? { passwords: true as const } : null),
         });
       }
       this.mergedOld = raw.merged === true;

@@ -39,6 +39,7 @@ import {
   type BrowserError,
   type BrowserImportResult,
   type BrowserKind,
+  type BrowserPasswordsResult,
   type BrowserProfile,
   type BrowserSite,
   type BrowserSitesResult,
@@ -48,6 +49,7 @@ import {
 import { chromeHosts, chromePassword, KeychainRefused, listChromeProfiles, readChromeCookies, type ChromeProfile } from "./chrome";
 import { asBrowserCookie, chromeKey, cookieUrl, expired, groupSites, ofSites, registrableDomain, setDetails, type BrowserCookie } from "./cookies";
 import { readChromeHistory, readChromeIcons } from "./chromeHistory";
+import { loginsWritten, readChromeLogins } from "./chromeLogins";
 import { listSafariProfiles, noAccess, readSafariCookies, type SafariProfile } from "./safari";
 import { importKey, SiteProfileStore } from "./profiles";
 import { ProfileStore, type Imported } from "./store";
@@ -94,6 +96,9 @@ export class BrowserProfiles {
   /** Each import's Chrome history: when it was read, and the file's own time then. */
   private readonly broughtAt = new Map<string, { at: number; mtime: number }>();
   private bringing: Promise<void> | null = null;
+  /** Each import's passwords: the files' time when they were read. */
+  private readonly passwordsAt = new Map<string, number>();
+  private passing: Promise<void> | null = null;
   /** The merge of the old sessions into the default, once. */
   private readonly ready: Promise<void>;
   /** Chrome's cookie key, once the Keychain (or the sealed copy) gave it. A
@@ -119,6 +124,7 @@ export class BrowserProfiles {
         setInterval(() => {
           for (const i of this.profiles.allImports()) this.schedule(importKey(i.profile, i.source));
           this.bringHistories();
+          this.syncPasswords();
         }, SWEEP_MS);
       });
     }, FIRST_SYNC_MS);
@@ -250,10 +256,10 @@ export class BrowserProfiles {
       name: p.name,
       ...(p.agent ? { agent: p.agent } : null),
       pins: p.pins,
-      imports: this.profiles.importsOf(p.id).map(({ profile: _p, source, ...i }) => {
+      imports: this.profiles.importsOf(p.id).map(({ profile: _p, source, passwords, ...i }) => {
         const seen = names.get(source);
         const browser: BrowserKind = seen?.browser ?? (source.startsWith("safari:") ? "safari" : "chrome");
-        return { source, browser, name: seen?.name ?? source.slice(source.indexOf(":") + 1), ...i };
+        return { source, browser, name: seen?.name ?? source.slice(source.indexOf(":") + 1), ...i, ...(passwords ? { passwords: this.shell.logins?.store.broughtCount(p.id, source) ?? 0 } : null) };
       }),
     }));
   }
@@ -306,6 +312,8 @@ export class BrowserProfiles {
     await forgetProfile(id);
     await this.shell.history?.clear(id);
     this.historyCleared(id);
+    await this.passing;
+    this.shell.logins?.store.forget(id);
     this.profiles.remove(id);
     this.dropKeyIfUnused();
     log(`site profile ${id} deleted`);
@@ -406,11 +414,14 @@ export class BrowserProfiles {
     const before = this.profiles.imported(profile, source);
     const sites = !want ? undefined : before && !before.sites ? undefined : [...new Set([...(before?.sites ?? []), ...want])].sort();
     const copies = mergeCopies(last, copiesOf(cookies), want);
-    this.profiles.setImport(profile, source, { imported_at: at, imported_sites: Object.keys(copies).length, ...(sites ? { sites } : null), synced_at: at });
+    this.profiles.setImport(profile, source, { imported_at: at, imported_sites: Object.keys(copies).length, ...(sites ? { sites } : null), synced_at: at, ...(before?.passwords ? { passwords: true as const } : null) });
     this.copies.set(k, copies);
     this.lastStart.set(k, Date.now());
     this.follow(profile, source, false);
     this.bringHistories();
+    // Other sites picked: their passwords, not the last ones'.
+    this.passwordsAt.delete(k);
+    this.syncPasswords();
     log(`browser profile ${source} into ${profile}: ${set} cookies of ${came.size} sites in, ${refused} refused, ${undecrypted} not decrypted (${await sitesHeld(ses)} sites held)`);
     return { ok: true, sites: came.size, cookies: set, at };
   }
@@ -434,6 +445,7 @@ export class BrowserProfiles {
         try {
           const w = watch(dirname(file), (_event, changed) => {
             if (!changed || String(changed).startsWith(name)) this.schedule(k);
+            if (String(changed ?? "").startsWith("Login Data")) this.passwordsSoon();
           });
           w.on("error", (err) => {
             log(`browser profile ${k}: watch ended:`, String(err));
@@ -527,7 +539,8 @@ export class BrowserProfiles {
       log(`browser profile ${k}: synced, ${set} cookies in, ${refused} refused, ${plan.remove.length} out`);
     }
     // Taken out meanwhile: nothing to mark.
-    if (this.profiles.imported(profile, source)) this.profiles.setImport(profile, source, { ...imported, imported_sites: held, synced_at: nowSeconds() });
+    const now = this.profiles.imported(profile, source);
+    if (now) this.profiles.setImport(profile, source, { ...now, imported_sites: held, synced_at: nowSeconds() });
   }
 
   /** `browsers.forget`: out of the default profile. */
@@ -552,6 +565,9 @@ export class BrowserProfiles {
     this.copies.delete(k);
     this.broughtAt.delete(k);
     await this.shell.history?.unbring(profile, source);
+    await this.passing;
+    this.shell.logins?.store.unbring(profile, source);
+    this.passwordsAt.delete(k);
     this.dropKeyIfUnused();
     log(`browser profile ${source} out of ${profile}: ${out.length} cookies out`);
     return true;
@@ -603,6 +619,84 @@ export class BrowserProfiles {
   /** `profile`'s history was cleared: Chrome's comes in again next time. */
   historyCleared(profile: string): void {
     for (const k of [...this.broughtAt.keys()]) if (k.startsWith(`${profile}>`)) this.broughtAt.delete(k);
+  }
+
+  // ── Chrome's passwords (siteLogins/) ─────────────────────────────────────
+
+  /** `profiles.passwords`: a Chrome import's passwords in, and kept in step
+   *  from then on; or out. The key is the cookies', so an import already made
+   *  has it and the Keychain isn't asked again. */
+  async passwords(profile: string, source: string, on: boolean): Promise<BrowserPasswordsResult> {
+    await this.ready;
+    const k = importKey(profile, source);
+    const store = this.shell.logins?.store;
+    if (!store || !source.startsWith("chrome:") || !this.profiles.imported(profile, source)) return { ok: false, error: "failed" };
+    await this.passing;
+    try {
+      if (on) {
+        const found = await this.find(source);
+        if (found?.browser !== "chrome") return { ok: false, error: "gone" };
+        const held = this.key !== null || this.sealedKey() !== null;
+        if (!(await this.bringPasswords(profile, source, found.profile, await this.chromeKey()))) {
+          // The kept key opens none of them: Chrome's was made anew since.
+          if (!held) return { ok: false, error: "failed" };
+          this.dropKey();
+          if (!(await this.bringPasswords(profile, source, found.profile, await this.chromeKey()))) return { ok: false, error: "failed" };
+        }
+      } else {
+        if (!store.unbring(profile, source)) return { ok: false, error: "failed" };
+        this.passwordsAt.delete(k);
+      }
+      const { passwords: _was, ...now } = this.profiles.imported(profile, source)!;
+      this.profiles.setImport(profile, source, { ...now, ...(on ? { passwords: true as const } : null) });
+      return { ok: true, count: store.broughtCount(profile, source) };
+    } catch (err) {
+      const f = failure(err, "passwords");
+      return { ok: false, error: f.error };
+    }
+  }
+
+  /** False when `key` opens none of them, or they couldn't be kept. */
+  private async bringPasswords(profile: string, source: string, from: ChromeProfile, key: Buffer): Promise<boolean> {
+    const at = loginsWritten(dirname(from.history));
+    const { logins, skipped } = await readChromeLogins(dirname(from.history), key);
+    if (!logins.length && skipped) return false;
+    const i = this.profiles.imported(profile, source);
+    if (!i) return false;
+    const want = i.sites && new Set(i.sites);
+    const mine = want ? logins.filter((l) => want.has(registrableDomain(new URL(l.origin).hostname))) : logins;
+    if (!this.shell.logins?.store.bring(profile, source, mine)) return false;
+    this.passwordsAt.set(importKey(profile, source), at);
+    log(`browser profile ${importKey(profile, source)}: ${mine.length} passwords in, ${skipped} not decrypted`);
+    return true;
+  }
+
+  private soon: ReturnType<typeof setTimeout> | null = null;
+  /** Chrome wrote its passwords: once it has settled. */
+  private passwordsSoon(): void {
+    this.soon ??= setTimeout(() => {
+      this.soon = null;
+      this.syncPasswords();
+    }, 3_000);
+  }
+
+  /** Every import whose passwords come in, where Chrome wrote them since.
+   *  Only with the key already kept: this never asks the person anything. */
+  syncPasswords(): void {
+    if (this.passing || !this.shell.logins?.keeping) return;
+    this.passing = (async () => {
+      await this.ready;
+      const chrome = new Map(listChromeProfiles(this.home).map((p) => [`chrome:${p.dir}`, p]));
+      for (const i of this.profiles.allImports()) {
+        const from = i.passwords && chrome.get(i.source);
+        if (!from || this.passwordsAt.get(importKey(i.profile, i.source)) === loginsWritten(dirname(from.history))) continue;
+        const key = await this.keptKey();
+        if (!key) return;
+        await this.bringPasswords(i.profile, i.source, from, key);
+      }
+    })()
+      .catch((err: unknown) => log("chrome passwords not brought:", err instanceof Error ? err.name : "error"))
+      .finally(() => (this.passing = null));
   }
 
   openFullDiskAccess(): void {

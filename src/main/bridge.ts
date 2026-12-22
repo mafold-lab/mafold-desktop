@@ -35,6 +35,8 @@ import {
   type BotRestartResult,
   type BrowserImportResult,
   type SiteFound,
+  type SiteLogin,
+  type BrowserPasswordsResult,
   type SiteProfileInfo,
   type BrowserProfile,
   type BrowserSite,
@@ -319,6 +321,23 @@ export function registerBridge(
     undefined,
   );
 
+  // The passwords Mafold's browser keeps (cap `site-logins`, siteLogins/). The
+  // page is told names and never a password.
+  on(IPC.loginsKeep, (_e, v) => {
+    shell.logins?.keep(v === true);
+    if (v === true) shell.browserProfiles?.syncPasswords();
+  });
+  const loginsAt = <T>(fn: (logins: NonNullable<typeof shell.logins>, profile: string, what: string) => T, none: T) => (profile: unknown, what: unknown): T => {
+    const p = readSiteProfileId(profile);
+    return p && shell.logins && typeof what === "string" && what.length <= 300 ? fn(shell.logins, p, what) : none;
+  };
+  handle<boolean>(IPC.loginsFill, (offer, login) => typeof offer === "string" && typeof login === "string" && !!shell.logins?.fill(offer, login), false);
+  handle<boolean>(IPC.loginsSave, (ask, answer) => typeof ask === "string" && (answer === "save" || answer === "no" || answer === "never") && !!shell.logins?.save(ask, answer), false);
+  handle<{ logins: SiteLogin[]; never: string[] }>(IPC.loginsList, (profile) => loginsAt((l, p) => l.list(p), { logins: [], never: [] })(profile, ""), { logins: [], never: [] });
+  handle<boolean>(IPC.loginsShow, loginsAt<boolean | Promise<boolean>>((l, p, id) => l.show(p, id), false), false);
+  handle<boolean>(IPC.loginsRemove, loginsAt((l, p, id) => l.store.remove(p, id), false), false);
+  handle<boolean>(IPC.loginsAllow, loginsAt((l, p, site) => l.allow(p, site), false), false);
+
   // A site tab's download (cap `site-downloads`, siteDownloads.ts).
   on(IPC.downloadsCancel, (_e, id) => {
     if (isSiteDownloadId(id)) shell.siteDownloads.cancel(id);
@@ -446,6 +465,15 @@ export function registerBridge(
         const src = readProfileId(source);
         const s = readImportSites(sites);
         return p && src && s ? browsers.importInto(p, src, s.sites) : { ok: false, error: "failed", detail: "refused" };
+      },
+      { ok: false, error: "failed" },
+    );
+    handle<BrowserPasswordsResult>(
+      IPC.profilesPasswords,
+      (id, source, on) => {
+        const p = readSiteProfileId(id);
+        const src = readProfileId(source);
+        return p && src ? browsers.passwords(p, src, on === true) : { ok: false, error: "failed" };
       },
       { ok: false, error: "failed" },
     );

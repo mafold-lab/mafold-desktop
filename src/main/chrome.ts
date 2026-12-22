@@ -48,7 +48,10 @@ const OWN_CHROME: readonly HostCap[] = ["window-controls", "window-titlebar"];
  *  logins of the Mac's Chrome and Safari (browserProfiles/: the Keychain, and
  *  where those browsers keep their files there). */
 const MAC_ONLY: readonly HostCap[] = ["window-arrange", "window-corners", "window-corner-now", "share-inbox", "browser-profiles", "site-profiles"];
-export const capsFor = (os: Os): HostCap[] => HOST_CAPS.filter((c) => (!MAC_ONLY.includes(c) || os === "macos") && (!OWN_CHROME.includes(c) || ownChrome(os)));
+/** The kept passwords (siteLogins/): the Mac first (ops 12-22). Linux, where
+ *  the shell isn't released, has them for the e2e suite. */
+const NOT_WINDOWS: readonly HostCap[] = ["site-logins"];
+export const capsFor = (os: Os): HostCap[] => HOST_CAPS.filter((c) => (!NOT_WINDOWS.includes(c) || os !== "windows") && (!MAC_ONLY.includes(c) || os === "macos") && (!OWN_CHROME.includes(c) || ownChrome(os)));
 
 export interface Point {
   x: number;

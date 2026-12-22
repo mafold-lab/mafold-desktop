@@ -18,6 +18,8 @@ export interface Imported {
   sites?: string[];
   /** When it was last synced with the browser (unix seconds). */
   synced_at?: number;
+  /** Its passwords come in too (siteLogins/). */
+  passwords?: true;
 }
 
 export class ProfileStore {

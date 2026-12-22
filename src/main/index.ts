@@ -8,7 +8,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { app, dialog, Menu, nativeTheme, powerMonitor } from "electron";
+import { app, safeStorage, dialog, Menu, nativeTheme, powerMonitor } from "electron";
 
 import { readSavedAppearance } from "./appearance";
 import { launchedAtLogin, makeAutostart } from "./autostart";
@@ -22,6 +22,8 @@ import { attachContextMenu } from "./contextMenu";
 import { OpenApps } from "./openApp";
 import { PerfLog } from "./perfLog";
 import { SiteHistory } from "./siteHistory";
+import { SiteLogins } from "./siteLogins";
+import { LoginStore } from "./siteLogins/store";
 import { ProcessSampler } from "./processMetrics";
 import { coverBounds, coverUp } from "./cover";
 import { cliPaths } from "./daemon/cli";
@@ -138,6 +140,15 @@ if (!app.requestSingleInstanceLock()) {
     // Where the sites' tabs go (cap `site-history`): nothing until the page
     // turns it on.
     s.history = new SiteHistory(join(app.getPath("userData"), "site-history.db"));
+    // The sites' passwords (cap `site-logins`): nothing until the page turns it on.
+    s.logins = new SiteLogins(
+      s,
+      new LoginStore(join(app.getPath("userData"), "site-logins"), {
+        ready: () => safeStorage.isEncryptionAvailable(),
+        seal: (text) => safeStorage.encryptString(text),
+        open: (sealed) => safeStorage.decryptString(sealed),
+      }),
+    );
     guardSites(s);
     // The Mac's Chrome and Safari logins (cap `browser-profiles`): the
     // sessions of those brought in before are guarded here, before the page
