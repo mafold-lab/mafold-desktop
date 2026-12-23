@@ -123,6 +123,13 @@ export function readDoorRequest(line: string): DoorRequest | null {
   return null;
 }
 
+/** An event as its line. Half an emoji (text cut in the middle of one, by a
+ *  program or by a limit here) comes out of `JSON.stringify` as a lone `\ud83d`,
+ *  which JavaScript reads back and the cli's reader refuses, the whole line
+ *  with it: it goes as `\ufffd`, in a value and in a key. An escaped backslash
+ *  is matched first, so text that spells `\ud83d` out stays as it is. */
+export const eventLine = (ev: DoorEvent): string => `${JSON.stringify(ev).replace(/\\(?:\\|ud[89a-f][0-9a-f]{2})/g, (m) => (m === "\\\\" ? m : "\\ufffd"))}\n`;
+
 /** Lines of a stream, a frame each. A line past `max` bytes is an error: the
  *  connection goes, rather than the shell holding all of it. */
 export class LineReader {

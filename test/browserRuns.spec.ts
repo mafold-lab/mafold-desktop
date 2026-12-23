@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/main/log", () => ({ log: () => {} }));
 
 import { Door, type DoorClient, type DoorKey } from "../src/main/browserRuns/door";
-import { BROWSER_NAMES, callHelp, CDP_ALLOWED, CDP_TYPING, leftOpen, LineReader, MAX_PROGRAM, MAX_RUN_MS, MAX_VALUE, namesToo, ownProfileName, pickFiles, readDoorRequest, readOutcome, readRunCall, RUN_MS, syntaxError, TAB_NAMES, wrapProgram } from "../src/main/browserRuns/plan";
+import { BROWSER_NAMES, callHelp, CDP_ALLOWED, CDP_TYPING, eventLine, leftOpen, LineReader, MAX_PROGRAM, MAX_RUN_MS, MAX_VALUE, namesToo, ownProfileName, pickFiles, readDoorRequest, readOutcome, readRunCall, RUN_MS, syntaxError, TAB_NAMES, wrapProgram } from "../src/main/browserRuns/plan";
 
 const TOKEN = "a".repeat(64);
 
@@ -44,6 +44,18 @@ describe("the door's frames", () => {
     expect(readDoorRequest("not json")).toBeNull();
     expect(readDoorRequest("[1,2]")).toBeNull();
     expect(readDoorRequest(JSON.stringify({ op: "eval", code: "1" }))).toBeNull();
+  });
+
+  // What Rust's JSON reader refuses, and the whole line with it (ops 12-23: a
+  // run whose answer held half an emoji never ended for the cli).
+  it("never sends half an emoji", () => {
+    const half = "😀".slice(0, 1);
+    const said = (value: unknown) => eventLine({ ev: "done", run: "r", ok: true, value });
+    expect(said(`ok ${half}`)).toBe(`{"ev":"done","run":"r","ok":true,"value":"ok \\ufffd"}\n`);
+    expect(JSON.parse(said({ [half]: ["😀".slice(1), "\ud83d\ud83d"] })).value).toEqual({ "\ufffd": ["\ufffd", "\ufffd\ufffd"] });
+    // A whole one, and text that only spells an escape out, are left alone.
+    for (const whole of ["ok 😀", "\\ud83d", "\\\\ud83d", 'a\n"b"\\']) expect(JSON.parse(said(whole)).value).toBe(whole);
+    expect(JSON.parse(said(`\\${half}`)).value).toBe("\\\ufffd");
   });
 
   it("splits lines across chunks, and refuses one too long", () => {

@@ -31,7 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { log } from "../log";
-import { DOOR_FILE, DOOR_VERSION, HELLO_MS, LineReader, MAX_CLIENTS, MAX_UNREAD, readDoorRequest, type DoorEvent, type DoorRequest } from "./plan";
+import { DOOR_FILE, DOOR_VERSION, eventLine, HELLO_MS, LineReader, MAX_CLIENTS, MAX_UNREAD, readDoorRequest, type DoorEvent, type DoorRequest } from "./plan";
 
 /** What the key file says. */
 export interface DoorKey {
@@ -65,7 +65,7 @@ export class DoorClient {
       this.sock.destroy();
       return;
     }
-    this.sock.write(`${JSON.stringify(ev)}\n`);
+    this.sock.write(eventLine(ev));
   }
 }
 

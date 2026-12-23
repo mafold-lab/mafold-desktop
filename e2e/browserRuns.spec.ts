@@ -804,6 +804,8 @@ test("the cli hands a program over through the door: its log, its picture and it
   const said = await cli("browser", "run", "-c", program, "--out", out, "--json");
   // As text: the log as it comes, the value last on a line of its own.
   const text = await cli("browser", "run", "-c", `console.log("hi"); return { n: 2 };`);
+  // Half an emoji, in the log and in the value: the run still ends (12-23).
+  const half = await cli("browser", "run", "-c", `console.log("log " + "😀".slice(0, 1)); return "ok " + "😀".slice(0, 1);`);
   const thrown = await cli("browser", "run", "-c", `throw new Error("nope")`);
   // A file named with --file is one the program may upload.
   writeFileSync(join(home, "a.txt"), "one");
@@ -821,6 +823,7 @@ test("the cli hands a program over through the door: its log, its picture and it
   expect(absent.stderr).toContain("no.txt");
   expect(text.code, text.stderr).toBe(0);
   expect(text.stdout).toBe('hi\nresult: {"n":2}\n');
+  expect(half.stdout, half.stderr).toBe('log \ufffd\nresult: "ok \ufffd"\n');
   expect(thrown.code).toBe(1);
   expect(thrown.stderr).toContain("the program threw: Error: nope");
   expect(said.code, said.stderr).toBe(0);
