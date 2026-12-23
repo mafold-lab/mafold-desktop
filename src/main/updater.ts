@@ -26,6 +26,11 @@
 // relaunch.ts), and the new version opens there and tells the page which
 // version it came from (`updatedFrom`).
 //
+// The shell's JavaScript also comes by itself, as `desktop.js@<n>` (src/loader):
+// it is the loader that fetches it; here it is one more version a restart goes
+// into, `0.1.47.3` over the binary 0.1.47. A whole new version downloaded is
+// what the restart installs, whichever came first: it holds newer JavaScript.
+//
 // Windows builds are not code-signed (owner, 2026-10-05), so there is no
 // publisher to verify: integrity rests on the sha512 in `latest.yml` served
 // over HTTPS, and write access to the feed's prefix belongs to the release CI
@@ -36,6 +41,7 @@ import { join } from "node:path";
 import { app } from "electron";
 import { autoUpdater } from "electron-updater";
 
+import { loader, versionWith } from "../loader/handle";
 import { log } from "./log";
 import { notifyUpdateReady } from "./notify";
 import type { Shell } from "./shell";
@@ -118,10 +124,13 @@ export function initUpdater(shell: Shell, os: "macos" | "windows" | "linux", opt
   let checkFeed: (() => Promise<void>) | null = null;
   let readLane: (() => void) | null = null;
   let installing = false;
+  /** A whole version is downloaded (not only a `desktop.js@` revision). */
+  let whole = false;
+  const js = loader();
   const install = (): boolean => {
     if (tracker.state.phase !== "ready") return false;
     const testLog = shell.cfg.test?.externalLog;
-    if (!testLog && !checkFeed) return false;
+    if (!testLog && !checkFeed && !js?.staged()) return false;
     try {
       opts.beforeInstall?.();
     } catch (e) {
@@ -133,6 +142,11 @@ export function initUpdater(shell: Shell, os: "macos" | "windows" | "linux", opt
       return true;
     }
     shell.quitting = true;
+    if (!whole && js?.staged()) {
+      app.relaunch();
+      app.quit();
+      return true;
+    }
     installing = true;
     try {
       autoUpdater.quitAndInstall();
@@ -162,17 +176,23 @@ export function initUpdater(shell: Shell, os: "macos" | "windows" | "linux", opt
     state: () => tracker.state,
     install,
     check: async () => {
-      await checkFeed?.();
+      await Promise.all([checkFeed?.(), js?.check()]);
       return tracker.state;
     },
     setLane: (lane) => {
       if (!writeUpdateLane(userData, lane)) return;
       log("updates: now on", lane);
       readLane?.();
+      void js?.check();
     },
     feed,
     askRestart,
   };
+
+  const jsReady = (rev: number) => {
+    if (!whole) feed("update-downloaded", { version: versionWith(app.getVersion(), rev) });
+  };
+  js?.onStaged(jsReady);
 
   const url = shell.cfg.updateFeed;
   if (!url || (!app.isPackaged && !shell.cfg.test)) return updater;
@@ -196,6 +216,7 @@ export function initUpdater(shell: Shell, os: "macos" | "windows" | "linux", opt
     error: (m: unknown) => log("updater error:", m),
     debug: () => {},
   };
+  autoUpdater.on("update-downloaded", () => (whole = true));
   for (const name of UPDATE_EVENTS) autoUpdater.on(name, (info?: unknown) => feed(name, info));
   // An install that did not quit after all (macOS hands it to Squirrel, which
   // can still refuse): closing the window must go back to hiding it (window.ts).

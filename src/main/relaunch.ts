@@ -152,7 +152,7 @@ export function takeRelaunch(dir: string, now: number): RelaunchNote | null {
 
 /** `X.Y.Z` or `X.Y.Z-pre.release` (the beta line, updateChannel.ts); build
  *  metadata after `+` does not count. */
-const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 /** Semver order of `a` and `b` (negative: `a` is older), or null when either
  *  is not a version. */
@@ -160,12 +160,13 @@ function compareVersions(a: string, b: string): number | null {
   const x = VERSION.exec(a);
   const y = VERSION.exec(b);
   if (!x || !y) return null;
-  for (let i = 1; i <= 3; i++) {
-    const d = Number(x[i]) - Number(y[i]);
+  // The fourth is the `desktop.js@` revision over a binary (none: 0).
+  for (let i = 1; i <= 4; i++) {
+    const d = Number(x[i] ?? 0) - Number(y[i] ?? 0);
     if (d) return Math.sign(d);
   }
-  const p: string | undefined = x[4];
-  const q: string | undefined = y[4];
+  const p: string | undefined = x[5];
+  const q: string | undefined = y[5];
   // A release is newer than its pre-releases.
   if (p === undefined || q === undefined) return p === q ? 0 : p === undefined ? 1 : -1;
   const ps = p.split(".");

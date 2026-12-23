@@ -46,6 +46,7 @@ import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
 import { createTray, refreshTray, trayLabels } from "./tray";
 import { initUpdater } from "./updater";
 import { createMainWindow, saveWindowState } from "./window";
+import { loader, versionWith } from "../loader/handle";
 import { DEEP_LINK_SCHEME, type HostEventName } from "../shared/desktopHost.generated";
 
 const os = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
@@ -127,7 +128,8 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     initLog(app.getPath("logs"));
     const table = JSON.parse(readFileSync(staticPath("strings.json"), "utf8")) as StringTable;
-    const s = new Shell(cfg, new Strings(table, app.getLocale()), app.getVersion());
+    // The binary's version, and the `desktop.js@` revision running over it.
+    const s = new Shell(cfg, new Strings(table, app.getLocale()), versionWith(app.getVersion(), loader()?.rev ?? 0));
     log(`start ${s.version} (${os}) ${app.isPackaged ? "packaged" : "unpackaged"}`);
 
     // Only a packaged app claims `mafold://`. An unpackaged run would register
@@ -297,6 +299,8 @@ if (!app.requestSingleInstanceLock()) {
     powerMonitor.on("unlock-screen", resume);
 
     shell = s;
+    // Up: this revision of the shell's JavaScript is one to keep (src/loader).
+    loader()?.started();
     const first = deepLinkInArgv(process.argv);
     if (first) early.push(first);
     for (const raw of early.splice(0)) openDeepLink(raw);

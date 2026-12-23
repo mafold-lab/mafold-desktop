@@ -44,6 +44,7 @@ import type { WindowCorners } from "../shared/desktopHost.generated";
 
 import type { Os } from "./chrome";
 import { log } from "./log";
+import { nativePath } from "./paths";
 
 /** In userData, beside window-state.json. */
 const file = (dir: string) => join(dir, "window-corners.json");
@@ -145,7 +146,7 @@ function loadNative(): Native | null {
   if (native !== undefined) return native;
   const m = { exports: {} as Native };
   try {
-    process.dlopen(m, join(__dirname, "..", "native", "windowCut.node"));
+    process.dlopen(m, nativePath("windowCut.node"));
     native = m.exports;
     log("the window's corner cut is loaded");
   } catch (e) {
@@ -215,7 +216,7 @@ function loadWindowsNative(): WindowsNative | null {
   if (windowsNative !== undefined) return windowsNative;
   const m = { exports: {} as Partial<WindowsNative> };
   try {
-    process.dlopen(m, join(__dirname, "..", "native", "windowShape.node"));
+    process.dlopen(m, nativePath("windowShape.node"));
     const { cut, flat, zoom, normal } = m.exports;
     if (!cut || !flat || !zoom || !normal) throw new Error("it has not all it should");
     windowsNative = { cut, flat, zoom, normal };

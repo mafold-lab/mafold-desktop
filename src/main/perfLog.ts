@@ -38,6 +38,7 @@ import { createGzip } from "node:zlib";
 import { app, BaseWindow, BrowserWindow, contentTracing, powerMonitor, screen, shell as electronShell, webContents, type ProcessMetric, type WebContents } from "electron";
 
 import { PERF_LOG_MAX_BYTES, type PerfLogInfo } from "../shared/desktopHost.generated";
+import { loader, versionWith } from "../loader/handle";
 import { log } from "./log";
 import { cpuBetween, dayOf, dayOfFile, dayStart, gpuBetween, parseAgx, prunePlan, readPerfPageState, readPerfSend, summarizeTrace, TRACE_CATEGORIES, type KeptFile } from "./perfLogPlan";
 import { drawnKind, siteOf } from "./processMetrics";
@@ -137,7 +138,7 @@ export class PerfLog {
       t: Date.now(),
       k: "e",
       ev: "on",
-      app: app.getVersion(),
+      app: versionWith(app.getVersion(), loader()?.rev ?? 0),
       electron: process.versions.electron,
       chrome: process.versions.chrome,
       os: process.platform,

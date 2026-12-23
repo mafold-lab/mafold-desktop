@@ -154,3 +154,25 @@ one): `package.json` → `X.Y.Z-beta.N`, where `X.Y.Z` is the next version, newe
 than the latest `desktop@X.Y.Z` out (`release-desktop.yml` refuses any other);
 merge; push the tag `desktop@X.Y.Z-beta.N` on that commit. It is not kept, so it
 can't be promoted: ship it as `X.Y.Z` when it is good.
+
+### JavaScript only: `desktop.js@<n>`
+
+Most changes here touch only `src/main` and `src/preload`. Those can go out
+without a new app: push `desktop.js@<n>` on main (n = the last one + 1) and
+`release-desktop-js.yml` builds, signs and publishes one 0.6 MB file; nightly
+apps fetch it within the hour and run it from their next start, as `0.1.47.<n>`.
+It is `app.js@`'s road ([`.docs/rn-ota-v1.md`](../.docs/rn-ota-v1.md)) with the
+desktop as a third platform: the same api, lanes, promote, signature and key.
+
+- `src/loader` is what the app starts with. It runs the newest revision that is
+  signed, fits this binary and has not failed; else the JavaScript in the app. It
+  checks the signature at every start, not only on download.
+- A revision that throws at start, or isn't up within a minute, is dropped at
+  once and Mafold starts again on the one before; so is one that dies twice
+  within ten seconds of starting.
+- `js-abi.json` says which binaries can run which revisions. Change native code,
+  the loader, the packaging or Electron, and `test/loader.spec.ts` goes red until
+  you have run `node scripts/js-abi.mjs --write` — adding 1 to `abi` first if an
+  app already installed could not run the new JavaScript. That change needs
+  `desktop@X.Y.Z`.
+- Not in it: the bundled cli (it updates itself), the icons, native code.

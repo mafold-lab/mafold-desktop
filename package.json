@@ -1,17 +1,18 @@
 {
   "name": "mafold-desktop",
   "productName": "Mafold",
-  "version": "0.1.46",
+  "version": "0.1.47",
   "description": "Mafold for macOS and Windows",
   "author": "Mafold",
   "homepage": "https://mafold.com",
   "private": true,
-  "main": "dist/main/index.js",
+  "main": "dist/loader/index.js",
   "scripts": {
     "sync": "node scripts/sync-shared.mjs && node scripts/strings.mjs",
     "build": "npm run typecheck && node scripts/build.mjs",
     "typecheck": "npm run sync && tsc -p tsconfig.test.json",
     "test": "npm run sync && vitest run",
+    "js-abi": "node scripts/js-abi.mjs --write",
     "e2e": "npm run build && playwright test",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder --publish never"
