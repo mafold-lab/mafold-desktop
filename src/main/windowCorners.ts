@@ -30,7 +30,9 @@
 // frame is a circle on Windows, so this is one as well) and native/windowShape.c
 // gives the window back what being see-through costs it: shadow, snapping,
 // maximizing, the resize border. Maximized, snapped or full screen it is
-// square, as Windows' own windows are. A launch that dies making one makes the
+// square, as Windows' own windows are. The main window has its title bar above
+// the page there (windowsBar.ts, `barOn`): the body is cut below it, and what
+// is behind the bar shows through it blurred. A launch that dies making one makes the
 // next of its version an ordinary window, as on macOS.
 //
 // Pure except for the file reads/writes and the native module at the edges,
@@ -38,7 +40,7 @@
 
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { screen, type BaseWindow, type View } from "electron";
+import { screen, type BaseWindow, type Rectangle, type View } from "electron";
 
 import type { WindowCorners } from "../shared/desktopHost.generated";
 
@@ -203,23 +205,35 @@ function macCut(loaded: Native, dir: string, system: string, version: string): W
 
 type WindowsNative = {
   cut(handle: Buffer, corner: number): boolean;
+  bar(handle: Buffer, height: number, side: number, corner: number): boolean;
   /** 2 maximized, 1 snapped or full screen, 0 neither. */
   flat(handle: Buffer): number;
   zoom(handle: Buffer, on: number): boolean;
   normal(handle: Buffer): [number, number, number, number] | false;
 };
 
+/** What blurs behind the title bar (native/windowGlass.cc): windowShape.node
+ *  finds it by name. Without it the bar is on what's behind as it is. */
+function loadGlass(): void {
+  try {
+    process.dlopen({ exports: {} }, nativePath("windowGlass.node"));
+  } catch (e) {
+    log("the title bar's glass did not load:", e);
+  }
+}
+
 let windowsNative: WindowsNative | null | undefined;
 
 /** native/windowShape.node, loaded once: null if it won't. */
 function loadWindowsNative(): WindowsNative | null {
   if (windowsNative !== undefined) return windowsNative;
+  loadGlass();
   const m = { exports: {} as Partial<WindowsNative> };
   try {
     process.dlopen(m, nativePath("windowShape.node"));
-    const { cut, flat, zoom, normal } = m.exports;
-    if (!cut || !flat || !zoom || !normal) throw new Error("it has not all it should");
-    windowsNative = { cut, flat, zoom, normal };
+    const { cut, bar, flat, zoom, normal } = m.exports;
+    if (!cut || !bar || !flat || !zoom || !normal) throw new Error("it has not all it should");
+    windowsNative = { cut, bar, flat, zoom, normal };
     log("the window's shape is loaded");
   } catch (e) {
     log("the window's shape did not load:", e);
@@ -229,7 +243,11 @@ function loadWindowsNative(): WindowsNative | null {
 }
 
 /** Windows' cut windows: how round each is drawn now. */
-const shaped = new WeakMap<BaseWindow, { asked: number; round(): void }>();
+const shaped = new WeakMap<BaseWindow, { asked: number; bar: BarOn | null; round(): void; tellBar(): void }>();
+/** A title bar above the window's body: its view, how much of it shows (0: it
+ *  is away for now), how much narrower it is each side, its corner; `flat`
+ *  hears whether the window is, after every change. */
+export type BarOn = { view: View; height: number; side: number; corner: number; flat(on: boolean): void };
 const FLATTENS = ["resize", "move", "maximize", "unmaximize", "restore", "show", "enter-full-screen", "leave-full-screen"] as const;
 /** Windows says a window is snapped a moment after it moved it there. */
 const SNAP_SETTLES_MS = 120;
@@ -260,22 +278,50 @@ function shapeWindow(win: BaseWindow, native: WindowsNative, dir: string, versio
   };
   const s = {
     asked: 0,
+    bar: null as BarOn | null,
+    tellBar: () => {
+      if (s.bar && !native.bar(handle(), s.bar.height, s.bar.side, s.bar.corner)) log("nothing behind the title bar is blurred");
+    },
     // A radius cuts the view it is set on and none of those in it: the root,
     // and each view that stands in one of the window's corners.
     round: () => {
       if (win.isDestroyed()) return;
-      const r = native.flat(handle()) ? 0 : s.asked;
+      const flat = native.flat(handle()) > 0;
+      const r = flat ? 0 : s.asked;
       const root = win.contentView;
       const { width, height } = root.getBounds();
-      draw(root, r);
+      const head = s.bar?.height ?? 0;
+      draw(root, head ? 0 : r);
+      s.bar?.flat(flat);
       for (const v of root.children) {
+        // The title bar draws its own; the first cut came before it was told of.
+        if (v === s.bar?.view) {
+          draw(v, 0);
+          continue;
+        }
         const b = v.getBounds();
-        const [left, right, top, bottom] = [b.x <= 0, b.x + b.width >= width, b.y <= 0, b.y + b.height >= height];
+        const [left, right, top, bottom] = [b.x <= 0, b.x + b.width >= width, b.y <= head, b.y + b.height >= height];
         draw(v, (left || right) && (top || bottom) ? r : 0);
       }
     },
   };
   shaped.set(win, s);
+  // Electron gives a see-through window the display's size for full screen and
+  // goes on saying it is not in it: nothing would leave it again. Asked for it
+  // twice (the window's, then a clip's), it forgets the size to go back to.
+  let full = false;
+  let before: Rectangle | null = null;
+  win.prependListener("enter-full-screen", () => {
+    if (!full) before = win.isMaximized() ? null : win.getBounds();
+    full = true;
+  });
+  win.prependListener("leave-full-screen", () => {
+    full = false;
+    const back = before;
+    before = null;
+    if (back) setImmediate(() => !win.isDestroyed() && !full && win.setBounds(back));
+  });
+  win.isFullScreen = () => full;
   let later: NodeJS.Timeout | null = null;
   const follow = () => {
     s.round();
@@ -300,6 +346,15 @@ function shapeWindow(win: BaseWindow, native: WindowsNative, dir: string, versio
 /** A view was put in the window, or moved in it: round it too, where it stands
  *  in a corner. */
 export const roundViews = (win: BaseWindow): void => shaped.get(win)?.round();
+
+/** The title bar of a window that is cut (Windows), as it is now. */
+export function barOn(win: BaseWindow, bar: BarOn): void {
+  const s = shaped.get(win);
+  if (!s) return;
+  s.bar = bar;
+  s.tellBar();
+  s.round();
+}
 
 /** What cuts this OS's windows, or null for ordinary ones: macOS with the flag
  *  on, Windows always. A window is made see-through for it, so whoever makes

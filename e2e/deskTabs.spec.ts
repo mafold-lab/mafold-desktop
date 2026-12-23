@@ -49,6 +49,7 @@ const D1 = "mafold-desk:1";
 const D2 = "mafold-desk:2";
 
 type Hooks = {
+  frame(): { page: { x: number; y: number; width: number; height: number } };
   deskFrames(): string[];
   deskDrawnOf(frame: string): Electron.WebContents | null;
   deskDragPage(): Electron.WebContents | null;
@@ -75,9 +76,11 @@ const layerWindow = () =>
 const mainPage = () =>
   l.app.evaluate(({ BaseWindow, BrowserWindow }) => {
     const main = BaseWindow.getAllWindows().find((w) => !(w instanceof BrowserWindow))!;
-    const page = (globalThis as unknown as { __mafoldTest: Hooks }).__mafoldTest.page();
+    const hooks = (globalThis as unknown as { __mafoldTest: Hooks }).__mafoldTest;
+    // On Windows the window's title bar is above its page.
     const c = main.getContentBounds();
-    return { x: c.x, y: c.y, width: c.width, height: c.height, id: main.id, zoom: page.getZoomFactor() };
+    const at = hooks.frame().page;
+    return { x: c.x + at.x, y: c.y + at.y, width: at.width, height: at.height, id: main.id, zoom: hooks.page().getZoomFactor() };
   });
 const focused = () => l.app.evaluate(({ BaseWindow }) => BaseWindow.getFocusedWindow()?.id ?? null);
 const pointer = (x: number, y: number) => l.page.evaluate(([x, y]) => mafoldHost.deskPointer!(x, y), [x, y] as const);

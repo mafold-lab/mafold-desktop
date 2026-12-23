@@ -3,16 +3,16 @@
 // test/shellLights.spec.ts).
 //
 // They look like the page's (mafold-web WindowLights.tsx, which copied
-// mafold-mac's): 12px dots 6 apart, the same three colours, a glyph in each
+// mafold-mac's): 14px dots 9 apart, the same three colours, a glyph in each
 // while the pointer is on any of them. The documents they sit in run no script,
 // so each is a link to an address nothing answers at; the shell hears the
 // navigation, stops it, and does what the link says.
 
-import { TRAFFIC_PILL } from "./chrome";
+import { LIGHT, TRAFFIC_PILL } from "./chrome";
 import type { WindowAction } from "../shared/desktopHost.generated";
 
 /** `.invalid` (RFC 2606) never resolves; the navigation is stopped anyway. */
-const LIGHT_ORIGIN = "https://window-lights.invalid/";
+export const LIGHT_ORIGIN = "https://window-lights.invalid/";
 
 type Light = Extract<WindowAction, "close" | "minimize" | "zoom">;
 const LIGHTS: readonly { action: Light; color: string; tone: string; d: string }[] = [
@@ -33,8 +33,8 @@ export type LightLabels = Record<Light, string>;
 const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 export const LIGHTS_CSS =
-  `.lights{display:flex;align-items:center;gap:6px;width:max-content}` +
-  `.lights a{display:block;width:12px;height:12px;border-radius:6px;outline-offset:2px;cursor:pointer;-webkit-app-region:no-drag;-webkit-user-drag:none}` +
+  `.lights{display:flex;align-items:center;gap:${LIGHT.gap}px;width:max-content}` +
+  `.lights a{display:block;width:${LIGHT.size}px;height:${LIGHT.size}px;border-radius:50%;outline-offset:2px;cursor:pointer;-webkit-app-region:no-drag;-webkit-user-drag:none}` +
   `.lights svg{display:block;opacity:0}` +
   `.lights:hover svg,.lights:focus-within svg{opacity:1}`;
 
@@ -43,7 +43,7 @@ export const lightsHtml = (labels: LightLabels): string =>
   LIGHTS.map(
     (l) =>
       `<a href="${LIGHT_ORIGIN}${l.action}" title="${attr(labels[l.action])}" aria-label="${attr(labels[l.action])}" style="background:${l.color}">` +
-      `<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="${l.d}" stroke="${l.tone}" stroke-width="1.3" stroke-linecap="round"/></svg></a>`,
+      `<svg width="${LIGHT.size}" height="${LIGHT.size}" viewBox="0 0 12 12" fill="none"><path d="${l.d}" stroke="${l.tone}" stroke-width="1.3" stroke-linecap="round"/></svg></a>`,
   ).join("") +
   `</div>`;
 

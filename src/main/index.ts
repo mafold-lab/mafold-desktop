@@ -39,7 +39,6 @@ import { noteRelaunch, noteVersion, relaunchUrl, takeRelaunch } from "./relaunch
 import { enablePasskeys, guardAllContents, guardSession } from "./security";
 import { enableShareExtension } from "./shareExtension";
 import { Shell } from "./shell";
-import { shellLightsShown } from "./shellLights";
 import { closeTabOnKey, guardSites } from "./sites";
 import { SavedFiles } from "./savedFiles";
 import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
@@ -349,8 +348,6 @@ if (!app.requestSingleInstanceLock()) {
             min: w.getMinimumSize(),
             lights: process.platform === "darwin" ? w.getWindowButtonPosition() : null,
             corners: s.frame.corners,
-            // Windows: the shell's own lights stand in the page's slot (shellLights.ts).
-            ...(os === "windows" ? { shellLights: shellLightsShown(w) } : {}),
           };
         },
         // The main window's page — a view in the window, not the window (window.ts).

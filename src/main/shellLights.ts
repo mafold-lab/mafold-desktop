@@ -1,10 +1,10 @@
-// The window's lights while no page draws them, on Windows. A window without
+// The window's lights while no page draws them, on Windows: a conversation's own
+// window and the Desk's (the main one has a title bar, windowsBar.ts). A window without
 // the system's title bar has no system buttons there either (macOS keeps its
 // own, which the shell shows and hides: `setWindowButtonVisibility`). So
 // before the page has loaded, on the offline page, and after a renderer died,
 // the shell draws the three in the page's slot — a small view over the page —
-// and takes them away once the page says it draws them (bridge.ts). In the
-// phone layout they are in the shell's own bar instead (frame.ts).
+// and takes them away once the page says it draws them (bridge.ts).
 
 import { WebContentsView, type BaseWindow, type WebContents } from "electron";
 
@@ -41,7 +41,6 @@ export class ShellLights {
    *  for days, and a view kept for later is a renderer kept with it. */
   private view: WebContentsView | null = null;
   private wanted = true;
-  private inBar = false;
   /** The page's document has the slot out of its drag region, by this key. */
   private css: Promise<string | null> | null = null;
 
@@ -66,11 +65,6 @@ export class ShellLights {
     this.apply();
   }
 
-  /** In the slot now (the tests look). */
-  get shown(): boolean {
-    return !!this.view;
-  }
-
   /** The page draws them (false) or doesn't (true). */
   show(on: boolean): void {
     if (this.wanted === on) return;
@@ -78,21 +72,9 @@ export class ShellLights {
     this.apply();
   }
 
-  /** The shell's bar is up, with the lights in it (frame.ts). */
-  bar(up: boolean): void {
-    if (this.inBar === up) return;
-    this.inBar = up;
-    this.apply();
-  }
-
-  /** Over whatever was added to the window since (the loading cover). */
-  raise(): void {
-    if (this.view && !this.win.isDestroyed()) this.win.contentView.addChildView(this.view);
-  }
-
   private apply(): void {
     if (this.win.isDestroyed()) return;
-    const on = this.wanted && !this.inBar;
+    const on = this.wanted;
     if (on && !this.view) this.putUp();
     else if (!on) this.takeDown();
     this.clearSlot(on);
@@ -138,6 +120,3 @@ export function showWindowButtons(win: BaseWindow, os: Os, shown: boolean): void
   if (os === "macos") win.setWindowButtonVisibility(shown);
   else byWindow.get(win)?.show(shown);
 }
-
-/** For the tests: that window's lights are in their slot. */
-export const shellLightsShown = (win: BaseWindow): boolean => !!byWindow.get(win)?.shown;

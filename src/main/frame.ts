@@ -1,8 +1,8 @@
 // The main window's frame: where the page sits in it. On Linux the page fills
-// the window's content area, under the system's frame. On macOS and Windows, in
-// the phone layout (chrome.ts), the shell draws a title bar of its
-// own — the lights (the system's on macOS; on Windows, which has none without
-// its title bar, the shell's: shellLightsPlan.ts) and the window's title, as tall as the system's
+// the window's content area, under the system's frame. On Windows it sits below
+// the title bar the shell draws there, in every layout (windowsBar.ts). On
+// macOS, in the phone layout (chrome.ts), the shell draws a title bar of its
+// own — the system's lights and the window's title, as tall as the system's
 // bar — and the page sits BELOW it, in a window a bar shorter, so no screen of
 // the page has to make room for anything. In the wide layout there is no bar:
 // the page runs to the top edge and draws the lights at the head of its chat
@@ -34,11 +34,12 @@
 
 import { nativeTheme, View, WebContentsView, type BaseWindow, type Rectangle } from "electron";
 
-import { framePlan, TITLE_BAR, WINDOWS_PHONE_CORNER, type Os, type Point } from "./chrome";
+import { framePlan, TITLE_BAR, type Os, type Point } from "./chrome";
 import { log } from "./log";
-import { wireLights, type ShellLights } from "./shellLights";
-import { LIGHTS_CSS, lightsHtml, type LightLabels } from "./shellLightsPlan";
-import { roundViews, type WindowCut } from "./windowCorners";
+import { wireLights } from "./shellLights";
+import { barOn, CLEAR, roundViews, type WindowCut } from "./windowCorners";
+import type { WindowsBar } from "./windowsBar";
+import { WINDOWS_BAR } from "./windowsBarPlan";
 import { MAC_MIN_SIZE, MIN_SIZE } from "./windowState";
 import type { WindowCorners, WindowLayout } from "../shared/desktopHost.generated";
 
@@ -53,9 +54,6 @@ const barColour = () => (nativeTheme.shouldUseDarkColors ? LOOK.dark.bar : LOOK.
 
 /** The title starts where the system's does: after the lights, 85pt in. */
 const TITLE_LEFT = 85;
-/** On Windows: the shell's lights 12 in (48 wide), the title 12 after them. */
-const WIN_LIGHTS_LEFT = 12;
-const WIN_TITLE_LEFT = 72;
 
 /** The window changes size with these; the frame is laid out again. */
 const RESIZED = ["resize", "maximize", "unmaximize", "enter-full-screen", "leave-full-screen"] as const;
@@ -64,8 +62,7 @@ const RESIZED = ["resize", "maximize", "unmaximize", "enter-full-screen", "leave
  *  nothing that ends the declaration. */
 const cssString = (s: string) => `"${s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/[\\"]/g, (c) => `\\${c}`)}"`;
 
-/** `lights`: on Windows the bar draws them too, 12 in; the system's font there. */
-const barDocument = (title: string, lights: LightLabels | null) =>
+const barDocument = (title: string) =>
   "data:text/html;charset=utf-8," +
   encodeURIComponent(
     `<!doctype html><html><head><meta charset="utf-8">` +
@@ -77,8 +74,7 @@ const barDocument = (title: string, lights: LightLabels | null) =>
       `padding-left:${TITLE_LEFT}px;font:700 13px/${TITLE_BAR.height - 1}px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:${LOOK.light.title};white-space:nowrap}` +
       `body::before{content:var(--t)}` +
       `@media (prefers-color-scheme:dark){body{background:${LOOK.dark.bar};box-shadow:inset 0 -1px ${LOOK.dark.line};color:${LOOK.dark.title}}}` +
-      (lights ? `body{padding-left:${WIN_TITLE_LEFT}px;font:400 12px/${TITLE_BAR.height - 1}px "Segoe UI",system-ui,sans-serif}.lights{position:fixed;left:${WIN_LIGHTS_LEFT}px;top:${(TITLE_BAR.height - 12) / 2}px}${LIGHTS_CSS}` : "") +
-      `</style></head><body>${lights ? lightsHtml(lights) : ""}</body></html>`,
+      `</style></head><body></body></html>`,
   );
 
 const sameCorners = (a: number | WindowCorners | null, b: number | WindowCorners | null) =>
@@ -92,9 +88,13 @@ export class WindowFrame {
   /** The page's own corners for now (`setCorner`); null ⇒ the list's. */
   private asked: number | WindowCorners | null = null;
   private bar: WebContentsView | null = null;
-  /** Windows, cut: behind the bar's lower half, whose lower corners are round
-   *  with its upper ones (a view has one radius). */
-  private barBack: View | null = null;
+  /** Windows, cut: the ground under the page only, the window's own being
+   *  see-through for the title bar above it. */
+  private body: View | null = null;
+  /** How much of the title bar the window's shape was told of. */
+  private headTold: number | null = null;
+  /** The page has a picture or a clip fill the screen: no title bar over it. */
+  private filled = false;
   /** The bar is in the window now (not just made: out of it, it is nowhere —
    *  a hidden view could still count as somewhere to drag the window from). */
   private barIn = false;
@@ -109,7 +109,7 @@ export class WindowFrame {
   private title = "Mafold";
   private readonly followers = new Set<() => void>();
 
-  /** `bars`: this shell draws the phone layout's title bar (macOS and Windows, the cap
+  /** `bars`: this shell draws the phone layout's title bar (macOS, the cap
    *  `window-titlebar`); without it the page always fills the window.
    *  `narrow`: the window may already go down to a phone's width (windowState.ts).
    *  `ground`: the page's own, for what's under it.
@@ -122,14 +122,25 @@ export class WindowFrame {
     private ground: string,
     private readonly cut: WindowCut | null = null,
     private readonly os: Os = "macos",
-    /** Windows: the lights in the slot while the page draws none, and their
-     *  names, for the ones in the bar. */
-    private readonly own: { lights: ShellLights; labels: LightLabels } | null = null,
+    /** Windows: the title bar (windowsBar.ts). */
+    private readonly head: WindowsBar | null = null,
   ) {
     this.root = win.contentView;
     // What shows in a gap while the window is being resized.
-    this.root.setBackgroundColor(ground);
+    if (head && cut) this.body = new View();
+    this.reground(ground);
+    if (this.body) this.root.addChildView(this.body);
+    if (head) this.root.addChildView(head.view);
     this.root.addChildView(page);
+    if (head) {
+      const fill = (on: boolean) => () => {
+        this.filled = on;
+        this.apply();
+      };
+      page.webContents.on("enter-html-full-screen", fill(true));
+      page.webContents.on("leave-html-full-screen", fill(false));
+      page.webContents.on("render-process-gone", fill(false));
+    }
     this.narrow = narrow;
     // Until the page says, the window's width guesses: a narrow window was left
     // in the phone layout.
@@ -162,11 +173,6 @@ export class WindowFrame {
   follow(fn: () => void): () => void {
     this.followers.add(fn);
     return () => this.followers.delete(fn);
-  }
-
-  /** The shell's lights over what was added to the window since (window.ts). */
-  raiseLights(): void {
-    this.own?.lights.raise();
   }
 
   /** The bar is up now. */
@@ -222,9 +228,9 @@ export class WindowFrame {
    *  root under the views, and the bar before its document repaints. */
   reground(ground: string): void {
     this.ground = ground;
-    this.root.setBackgroundColor(ground);
+    this.root.setBackgroundColor(this.body ? CLEAR : ground);
+    this.body?.setBackgroundColor(ground);
     this.bar?.setBackgroundColor(barColour());
-    this.barBack?.setBackgroundColor(barColour());
   }
 
   private apply = () => {
@@ -233,8 +239,10 @@ export class WindowFrame {
     const fullscreen = win.isFullScreen();
     const b = this.root.getBounds();
     const [width, height] = b.width > 0 && b.height > 0 ? [b.width, b.height] : win.getContentSize();
-    const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut, asked: this.asked, barStays: this.os === "windows", phoneCorner: this.os === "windows" ? WINDOWS_PHONE_CORNER : 0 }, { width, height });
+    const head = this.head ? (this.filled ? 0 : WINDOWS_BAR.height) : undefined;
+    const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut, asked: this.asked, head }, { width, height });
     this.page.setBounds(plan.page);
+    this.body?.setBounds(plan.page);
     // Corners of their own are a shape at the window's size (windowCut.m
     // `shapeEach`): told again whenever the size changes.
     const sized = typeof plan.corner === "object" ? `${width}x${height}` : null;
@@ -249,19 +257,12 @@ export class WindowFrame {
       // Above the page, under the loading cover if that is still up (it covers
       // the page's part only, cover.ts): added right after the page.
       if (!this.barIn) this.root.addChildView(bar, 1);
-      if (this.cut && this.os === "windows") {
-        this.barBack ??= new View();
-        this.barBack.setBackgroundColor(barColour());
-        this.barBack.setBounds({ x: 0, y: TITLE_BAR.height / 2, width, height: TITLE_BAR.height / 2 });
-        if (!this.barIn) this.root.addChildView(this.barBack, 1);
-      }
       this.barIn = true;
     } else if (this.bar && this.barIn) {
       this.root.removeChildView(this.bar);
-      if (this.barBack) this.root.removeChildView(this.barBack);
       this.barIn = false;
     }
-    this.own?.lights.bar(plan.bar);
+    if (this.head) this.placeHead(width, plan.page.y);
     roundViews(win);
     // Full screen has the system's own bar (on hover), lights and all.
     if (this.os === "macos" && this.bars && !fullscreen && (this.lights?.x !== plan.lights.x || this.lights?.y !== plan.lights.y)) {
@@ -270,6 +271,23 @@ export class WindowFrame {
     }
     for (const fn of this.followers) fn();
   };
+
+  /** Windows' title bar, `height` of it showing: square from edge to edge while
+   *  the window is maximized, snapped or full screen (windowCorners.ts says). */
+  private placeHead(width: number, height: number): void {
+    const head = this.head!;
+    head.view.setVisible(height > 0);
+    if (!this.cut) return head.place(width, true);
+    if (this.headTold === height) return; // `roundViews` places it
+    this.headTold = height;
+    barOn(this.win, {
+      view: head.view,
+      height,
+      side: WINDOWS_BAR.side,
+      corner: WINDOWS_BAR.corner,
+      flat: (on) => head.place(this.root.getBounds().width, on),
+    });
+  }
 
   private makeBar(): WebContentsView {
     const bar = new WebContentsView({
@@ -285,8 +303,8 @@ export class WindowFrame {
     });
     const wc = bar.webContents;
     bar.setBackgroundColor(barColour());
-    // It goes nowhere, a press on its lights (Windows) works the window, and a
-    // click on it never keeps the keyboard: that stays the page's.
+    // It goes nowhere, and a click on it never keeps the keyboard: that stays
+    // the page's.
     wireLights(wc, this.win, this.page.webContents);
     this.win.once("closed", () => {
       if (!wc.isDestroyed()) wc.close();
@@ -296,13 +314,14 @@ export class WindowFrame {
     this.title = this.win.getTitle();
     // A title that changed while the document was on its way goes on once it is there.
     wc.on("did-finish-load", () => this.retitle(this.title));
-    void wc.loadURL(barDocument(this.title, this.own?.labels ?? null)).catch((err: unknown) => log("title bar failed to load:", String(err)));
+    void wc.loadURL(barDocument(this.title)).catch((err: unknown) => log("title bar failed to load:", String(err)));
     return bar;
   }
 
   /** The window's title changed (window.ts): the bar's follows (no script in it — a style). */
   retitle(title: string): void {
     this.title = title;
+    this.head?.retitle(title);
     const wc = this.bar?.webContents;
     if (!wc || wc.isDestroyed() || wc.isLoading()) return;
     const before = this.titleCss;

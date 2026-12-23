@@ -13,7 +13,7 @@ import { badgePng, badgeSize, badgeText, encodePng, renderBadge } from "../src/m
 import { SiteGrants } from "../src/main/siteGrants";
 import { fit, MAC_MIN_SIZE, MIN_SIZE, minSizeFor } from "../src/main/windowState";
 import { nextZoom, readSavedZoom, saveZoom } from "../src/main/zoom";
-import { arrangedBounds, capsFor, framePlan, NATIVE_TRAFFIC_POSITION, TITLE_BAR, TRAFFIC_PILL } from "../src/main/chrome";
+import { arrangedBounds, capsFor, framePlan, LIGHT, mainCapsFor, NATIVE_TRAFFIC_POSITION, TITLE_BAR, TRAFFIC_PILL } from "../src/main/chrome";
 import { notifySettingsUrl, parsePermission } from "../src/main/notifyPermission";
 import { APP_ID } from "../src/main/config";
 import { WINDOW_CORNER } from "../src/shared/desktopHost.generated";
@@ -331,6 +331,10 @@ describe("window chrome (macOS)", () => {
       expect(capsFor("windows")).toContain(cap);
       expect(capsFor("linux")).not.toContain(cap);
     }
+    // …but not to Windows' main window: its title bar is the shell's (ops 12-23).
+    expect(capsFor("windows").filter((c) => !mainCapsFor("windows").includes(c)).sort()).toEqual(["window-controls", "window-titlebar"]);
+    expect(mainCapsFor("macos")).toEqual(capsFor("macos"));
+    expect(mainCapsFor("linux")).toEqual(capsFor("linux"));
     expect(capsFor("windows")).toContain("daemon");
     // On Windows the green light only maximizes and restores.
     for (const cap of ["window-arrange", "window-corners"] as const) {
@@ -363,8 +367,6 @@ describe("window chrome (macOS)", () => {
       // Where the page's pill draws them (it hides the system's while it does).
       expect(p.lights).toEqual(NATIVE_TRAFFIC_POSITION);
     }
-    // Windows' full screen brings no bar of the system's: the shell's stays.
-    expect(framePlan({ layout: "phone", fullscreen: true, barStays: true }, { width: 390, height: 700 }).bar).toBe(true);
     // Never a negative page, however short the window gets on the way.
     expect(framePlan({ layout: "phone", fullscreen: false }, { width: 390, height: 10 }).page.height).toBe(0);
   });
@@ -381,12 +383,14 @@ describe("window chrome (macOS)", () => {
       expect(framePlan(at, size).corner, JSON.stringify(at)).toBe(0);
     }
   });
-  it("on Windows the phone layout has a corner of its own: a cut window has none of the system's (ops 12-22)", () => {
-    const size = { width: 390, height: 700 };
-    expect(framePlan({ layout: "phone", fullscreen: false, corners: true, phoneCorner: 16 }, size).corner).toBe(16);
-    expect(framePlan({ layout: "phone", fullscreen: true, corners: true, phoneCorner: 16, barStays: true }, size).corner).toBe(0);
-    expect(framePlan({ layout: "phone", fullscreen: false, corners: false, phoneCorner: 16 }, size).corner).toBe(0);
-    expect(framePlan({ layout: "wide", fullscreen: false, corners: true, phoneCorner: 16 }, size).corner).toBe(WINDOW_CORNER);
+  it("on Windows the page sits below the title bar in every layout, full screen too, and is as round in each (ops 12-23)", () => {
+    const size = { width: 1440, height: 900 };
+    for (const layout of ["phone", "wide"] as const) {
+      expect(framePlan({ layout, fullscreen: false, corners: true, head: 22 }, size)).toMatchObject({ bar: false, page: { x: 0, y: 22, width: 1440, height: 878 }, corner: WINDOW_CORNER });
+      expect(framePlan({ layout, fullscreen: true, corners: true, head: 22 }, size)).toMatchObject({ bar: false, page: { y: 22 }, corner: 0 });
+      // A clip filling the screen has nothing over it.
+      expect(framePlan({ layout, fullscreen: true, corners: true, head: 0 }, size)).toMatchObject({ bar: false, page: { x: 0, y: 0, width: 1440, height: 900 } });
+    }
   });
   it("takes the corner the page asks for over the list's, only where it cuts one (the tabs' 10, ops 12-21)", () => {
     const size = { width: 1440, height: 900 };
@@ -427,7 +431,7 @@ describe("window chrome (macOS)", () => {
   it("puts the system's lights inside mafold-mac's pill slot", () => {
     // the three buttons span ~54×16 from this corner
     expect(NATIVE_TRAFFIC_POSITION.x).toBeGreaterThanOrEqual(TRAFFIC_PILL.left);
-    expect(NATIVE_TRAFFIC_POSITION.x + 54).toBeLessThanOrEqual(TRAFFIC_PILL.left + TRAFFIC_PILL.width);
+    expect(NATIVE_TRAFFIC_POSITION.x + 3 * LIGHT.size + 2 * LIGHT.gap).toBeLessThanOrEqual(TRAFFIC_PILL.left + TRAFFIC_PILL.width);
     expect(NATIVE_TRAFFIC_POSITION.y + 8).toBe(TRAFFIC_PILL.top + TRAFFIC_PILL.height / 2);
   });
 });

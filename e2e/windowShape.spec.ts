@@ -2,13 +2,15 @@
 // see-through window src/main/windowCorners.ts cuts and native/windowShape.c
 // gives its shadow, snapping, maximizing and resize border back. The screen as
 // Windows composites it, and Windows' own mouse and keys: Electron's answers say
-// nothing of either.
+// nothing of either. The window's body starts below its title bar, whose own
+// shape is windowsBar.spec.ts's.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type ElectronApplication } from "@playwright/test";
 
+import { WINDOWS_BAR } from "../src/main/windowsBarPlan";
 import { WINDOW_CORNER } from "../src/shared/desktopHost.generated";
 import { launch, startOrigins, type Launched, type Origins } from "./fixtures";
 import { geometry, mouse, place, run, type Geometry, type MouseCmd, type Rect } from "./os/real";
@@ -16,7 +18,9 @@ import { geometry, mouse, place, run, type Geometry, type MouseCmd, type Rect } 
 test.skip(process.platform !== "win32", "Windows' own window shape");
 
 const PAD = 44;
-const PAGE = [0xee, 0xee, 0xee];
+const HEAD = WINDOWS_BAR.height;
+/** Blue, green, red: no grey, the bar and what is behind being that. */
+const PAGE = [0x60, 0xc0, 0x20];
 const BACK = 0x7f;
 
 /** A flat grey over the desktop, another program's: a second window of the
@@ -51,7 +55,7 @@ test.beforeEach(async () => {
   await l.page.evaluate(() => (window as unknown as { mafoldHost: { setWindowLayout(x: string): void } }).mafoldHost.setWindowLayout("wide"));
   await l.page.evaluate(() => {
     document.body.innerHTML = "";
-    document.documentElement.style.background = document.body.style.background = "#eee";
+    document.documentElement.style.background = document.body.style.background = "#20c060";
     document.body.style.cssText += ";margin:0;height:100vh;-webkit-app-region:drag";
   });
   await expect.poll(async () => (await place(l.app, 700, 500, 80)).bounds.width).toBe(700);
@@ -87,8 +91,8 @@ async function under(x: number, y: number, scale: number): Promise<string> {
 }
 const isPage = (p: number[]) => p.every((v, i) => Math.abs(v - PAGE[i]) <= 3);
 
-/** `d` in along each corner's diagonal. */
-const corners = (b: Rect, d: number) => [[d, d], [b.width - 1 - d, d], [d, b.height - 1 - d], [b.width - 1 - d, b.height - 1 - d]] as const;
+/** `d` in along each corner's diagonal, of the window's body. */
+const corners = (b: Rect, d: number) => [[d, HEAD + d], [b.width - 1 - d, HEAD + d], [d, b.height - 1 - d], [b.width - 1 - d, b.height - 1 - d]] as const;
 
 /** Round, on what's behind it, with a shadow under it. */
 async function expectRound(name: string) {
@@ -97,12 +101,13 @@ async function expectRound(name: string) {
   const at = await shoot(b, name);
   // A 30 circle stands 8.8 in on the diagonal.
   for (const [x, y] of corners(b, 6)) expect(isPage(at(x, y)), `${name}: outside the corner at ${x},${y}: ${at(x, y)}`).toBe(false);
-  for (const [x, y] of corners(b, 6)) expect(Math.max(...at(x, y)), `${name}: what's behind shows at ${x},${y}`).toBeLessThanOrEqual(BACK + 2);
+  // The upper two are on the title bar.
+  for (const [x, y] of corners(b, 6).slice(2)) expect(Math.max(...at(x, y)), `${name}: what's behind shows at ${x},${y}`).toBeLessThanOrEqual(BACK + 2);
   for (const [x, y] of corners(b, 11)) expect(isPage(at(x, y)), `${name}: inside the corner at ${x},${y}: ${at(x, y)}`).toBe(true);
   expect(at(b.width / 2, b.height + 5)[0], `${name}: the shadow under it`).toBeLessThan(BACK - 8);
   expect(Math.abs(at(b.width / 2, b.height + PAD - 1)[0] - BACK), `${name}: the shadow ends`).toBeLessThanOrEqual(3);
 }
-/** Filling where it is to the corners. */
+/** The body filling where it is to the corners, under the title bar. */
 async function expectSquare(name: string) {
   await new Promise((r) => setTimeout(r, 500));
   const { content: c } = await geometry(l.app);
@@ -114,7 +119,7 @@ test("30 round with its shadow, and so again after a move, a resize and minimizi
   expect(await l.app.evaluate(() => (globalThis as unknown as { __mafoldTest: { frame(): { corners: number } } }).__mafoldTest.frame().corners)).toBe(WINDOW_CORNER);
   await expectRound("start");
   let g = await geometry(l.app);
-  await real(["drag", g.bounds.x + 300, g.bounds.y + 30, g.bounds.x + 360, g.bounds.y + 70, 400, 15], g);
+  await real(["drag", g.bounds.x + 300, g.bounds.y + 60, g.bounds.x + 360, g.bounds.y + 100, 400, 15], g);
   expect((await bounds()).x - g.bounds.x).toBeGreaterThan(40);
   await expectRound("moved");
   // By the 8 outside the edges, where every window of Windows resizes.
@@ -132,7 +137,7 @@ test("30 round with its shadow, and so again after a move, a resize and minimizi
   await expectRound("restored");
 });
 
-test("maximized by a double-click, the green light and the screen's top: square, all of the work area, and back where it was", async () => {
+test("maximized by a double-click, the middle button and the screen's top: square, all of the work area, and back where it was", async () => {
   const g = await geometry(l.app);
   const top = { x: g.bounds.x + 300, y: g.bounds.y + 30 };
   const full = async (name: string) => {
@@ -150,13 +155,13 @@ test("maximized by a double-click, the green light and the screen's top: square,
   await real(["dclick", top.x, g.area.y + 30], g);
   await back("double-click again");
   await green();
-  await full("green light");
+  await full("middle button");
   await green();
-  await back("green light again");
+  await back("middle button again");
   await real(["drag", top.x, top.y, g.area.x + g.area.width / 2, g.area.y, 500, 15], g);
   await full("dragged to the top");
   await green();
-  await back("green light after the drag");
+  await back("middle button after the drag");
   await expectRound("back");
 });
 

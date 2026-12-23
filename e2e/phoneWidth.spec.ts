@@ -41,6 +41,7 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { launch, startShots, type Launched } from "./fixtures";
 import { captureWindow, doubleClickAction, geometry, inputAccess, mouse, OS, place, pngSize, record, windowButtons, type Geometry, type Outcome, type Rect } from "./os/real";
+import { WINDOWS_BAR } from "../src/main/windowsBarPlan";
 
 const WEB_DIR = process.env.MAFOLD_DESKTOP_SHOTS_PAGE ?? join(__dirname, "web");
 const HAVE_PAGE = existsSync(join(WEB_DIR, "index.html")) && existsSync(join(WEB_DIR, "harness.js"));
@@ -56,6 +57,9 @@ type Size = (typeof SIZES)[number];
 const DARK_SIZES: readonly Size[] = SIZES;
 /** No title bar of the system's: the page draws the lights, or the shell's bar has them. */
 const OWN_CHROME = OS === "macos" || OS === "windows";
+/** Who draws them at that width: Windows' title bar is the shell's at every one
+ *  (windowsBar.ts), macOS's lights are the page's in the wide layout. */
+const pageLights = (wide: boolean) => OS === "macos" && wide;
 /** The web's desktop breakpoint (useIsDesktop): at 100% zoom, a window this
  *  wide has the chat list's head for the page's lights, and no shell bar. */
 const WIDE = 1024;
@@ -285,7 +289,7 @@ test("the page in the window is the shots page, on the shell's own host, which o
   // The harness keeps a host that is already there (harness.tsx); its stand-in says 0.0.0-harness.
   expect(host, "the preload's window.mafoldHost").not.toBeNull();
   expect(host!.version).not.toBe("0.0.0-harness");
-  for (const cap of ["window-controls", "window-titlebar"]) expect(host!.caps.includes(cap), cap).toBe(OWN_CHROME);
+  for (const cap of ["window-controls", "window-titlebar"]) expect(host!.caps.includes(cap), cap).toBe(OS === "macos");
   expect(host!.caps.includes("window-arrange")).toBe(OS === "macos");
   // English, not keys.
   await text(page, "Peer");
@@ -319,10 +323,11 @@ async function shoot(size: Size, screens: Screen[]): Promise<string[]> {
   const wide = g.bounds.width >= WIDE;
   const bar = g.page.y - g.bounds.y;
   summary.titleBar[tag] = bar;
-  if (OWN_CHROME && wide && bar !== 0) problems.push(`a bar above the page at ${g.bounds.width} wide: it starts ${bar}pt below the window's top`);
-  if (OWN_CHROME && !wide && bar !== 32) problems.push(`the page starts ${bar}pt below the window's top at ${g.bounds.width} wide, not under a 32pt bar`);
+  if (OS === "windows" && bar !== WINDOWS_BAR.height) problems.push(`the page starts ${bar} below the window's top at ${g.bounds.width} wide, not under the ${WINDOWS_BAR.height} title bar`);
+  if (OS === "macos" && wide && bar !== 0) problems.push(`a bar above the page at ${g.bounds.width} wide: it starts ${bar}pt below the window's top`);
+  if (OS === "macos" && !wide && bar !== 32) problems.push(`the page starts ${bar}pt below the window's top at ${g.bounds.width} wide, not under a 32pt bar`);
   // The page draws the lights in the wide layout only.
-  const lights = OWN_CHROME && wide;
+  const lights = pageLights(wide);
   for (const screen of screens) {
     const base = `${prefix}-${size.width}-${screen.name}`;
     const rec: ShotRecord = { size: tag, screen: screen.name, window: "", page: "" };
@@ -409,8 +414,9 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
     const wide = width >= WIDE;
     // What drags the window, and what holds the lights: the shell's bar below
     // the breakpoint (the system's lights in it), the page's own above it.
-    const bar = wide ? "the page's top strip" : "the title bar";
-    const lightsAre = wide ? "the page's lights" : "the system's lights in the bar";
+    const own = pageLights(wide);
+    const bar = own ? "the page's top strip" : "the title bar";
+    const lightsAre = own ? "the page's lights" : OS === "windows" ? "the title bar's buttons" : "the system's lights in the bar";
     let g = await place(l.app, width, 760, 120);
     const page = await open(SIGNED_IN);
     await settle(600);
@@ -421,7 +427,7 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
       continue;
     }
     add("mouse reaches the page", "ok", "a real move landed where it was sent");
-    if (wide) {
+    if (own) {
       // Just after the phone layout (390 runs first): the page's own head is the
       // page's again, the me pill at its top under where the bar was — no bar
       // left behind to drag from.
@@ -429,16 +435,16 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
       add("the page's head takes the mouse (no bar left over it)", head.ok ? "ok" : "failed", head.ok ? "a move at (150,24) reached the page" : head.reason);
     }
     // A point that drags: the middle of the shell's bar, clear of the lights;
-    // or the page's strip above its pill row (10pt tall), well right of them. On
-    // Windows the strip's top 5 resize the window, as any window's edge does.
+    // or the page's strip above its pill row (10pt tall), well right of them.
     const dragAt = (geo: Geometry): [number, number] =>
-      wide ? [geo.page.x + 300, geo.page.y + (OS === "windows" ? 7 : 4)] : [geo.bounds.x + Math.round(geo.bounds.width / 2), geo.bounds.y + Math.round((geo.page.y - geo.bounds.y) / 2)];
+      own ? [geo.page.x + 300, geo.page.y + 4] : [geo.bounds.x + Math.round(geo.bounds.width / 2), geo.bounds.y + Math.round((geo.page.y - geo.bounds.y) / 2)];
     // The lights, on screen: the system's through Accessibility, or the page's own buttons.
     const lightsNow = async (geo: Geometry): Promise<{ close: Rect; minimize: Rect } | string> => {
-      // Windows: the shell's own three in its bar (frame.ts: 12 in, 18 apart).
-      if (!wide && OS === "windows") {
-        const at = (i: number): Rect => ({ x: geo.bounds.x + 12 + i * 18, y: geo.bounds.y + 10, width: 12, height: 12 });
-        return { close: at(0), minimize: at(1) };
+      // Windows' three, from the right (windowsBarPlan.ts), as much of them as shows.
+      if (OS === "windows") {
+        const w = wide ? 40 : 28;
+        const at = (i: number): Rect => ({ x: geo.bounds.x + geo.bounds.width - 3 - 12 - (i + 1) * w, y: geo.bounds.y, width: w, height: WINDOWS_BAR.height });
+        return { close: at(0), minimize: at(2) };
       }
       if (!wide) {
         const b = await windowButtons(pid);
@@ -459,7 +465,7 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
     // Hover: the glyphs show (the system's or the page's); the picture is the evidence.
     {
       const lights = await lightsNow(g);
-      if (typeof lights === "string") add(`hover ${lightsAre}`, wide ? "failed" : "not permitted", lights);
+      if (typeof lights === "string") add(`hover ${lightsAre}`, own ? "failed" : "not permitted", lights);
       else {
         const b = lights.close;
         await mouse(["move", Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2)], g.scale);
@@ -515,7 +521,7 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
 
     // The minimise light, where it is now.
     const now = await lightsNow(g);
-    if (typeof now === "string") add("minimise light", wide ? "failed" : "not permitted", now);
+    if (typeof now === "string") add("minimise light", own ? "failed" : "not permitted", now);
     else {
       const m = now.minimize;
       const o = await mouse(["click", Math.round(m.x + m.width / 2), Math.round(m.y + m.height / 2)], g.scale);
