@@ -386,6 +386,7 @@ export function registerBridge(
   // A site tab put away goes still, and back (siteFreeze.ts): only the
   // page's own site tabs, checked like an agent's.
   const freezes = new SiteFreezes(shell);
+  shell.siteFreezes = freezes;
   handle<boolean>(
     IPC.siteFreeze,
     (tab, frozen) => {

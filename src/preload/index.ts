@@ -348,6 +348,8 @@ if (webOrigin && window.location.origin === webOrigin) {
             else if (e.kind === "row" && str(e.ask) && str(e.run) && str(e.agent)) {
               const close = Array.isArray(e.close) ? { close: e.close.filter((id): id is string => typeof id === "string") } : null;
               deliver({ kind: "row", ask: e.ask as string, run: e.run as string, agent: e.agent as string, ...close });
+            } else if (e.kind === "resume" && str(e.ask) && str(e.run) && str(e.agent) && str(e.profile) && str(e.tab)) {
+              deliver({ kind: "resume", ask: e.ask as string, run: e.run as string, agent: e.agent as string, profile: e.profile as string, tab: e.tab as string });
             }
           } catch {
             /* a malformed frame is dropped */

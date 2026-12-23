@@ -217,6 +217,92 @@ test("a program sees the tabs open in the app, and closes any of them", async ()
   expect((d.value as { row: unknown[] }).row[1]).toEqual({ id: "site:2", kind: "site", url: "https://2.example/", title: "2", by: AGENT });
 });
 
+// ops 12-22: an agent that worked a site a step at a time left ten tabs of it,
+// one a run. The next run takes the tab back as it is: what was typed is still
+// there, and it still works in it.
+test("a run hears which tabs it leaves, and the next takes one back as it was", async () => {
+  await open();
+  // The page's half: its row is the tabs it made, and it gives one back.
+  await l.page.evaluate((agent) => {
+    type Row = { tabs: Array<Record<string, unknown>>; closed: number };
+    const host = (window as unknown as { mafoldHost: { on(n: string, cb: (e: Record<string, unknown>) => void): () => void; browserRuns: { row(ask: string, row: Row): void; tab(ask: string, tab: number | null): void } } }).mafoldHost;
+    const w = window as unknown as { __tabs: Map<number, HTMLElement> };
+    host.on("browser-runs", (e) => {
+      const ids = [...w.__tabs.keys()];
+      const url = (n: number) => (w.__tabs.get(n) as HTMLElement & { getURL(): string }).getURL();
+      if (e.kind === "row") host.browserRuns.row(e.ask as string, { closed: 0, tabs: [...ids.map((n) => ({ id: `site:${n}`, kind: "site", url: url(n), title: "", by: agent })), { id: "site:mine", kind: "site", url: "https://mine.example/", title: "" }] });
+      if (e.kind === "resume") host.browserRuns.tab(e.ask as string, Number(String(e.tab).slice(5)));
+    });
+  }, AGENT);
+  const c = await knock();
+  const first = await start(c, `const tab = await browser.open(${JSON.stringify(`${origins.api}/agent-site`)}); await tab.click("Press me"); return tab.id;`);
+  const d1 = await done(c, first);
+  expect(d1, JSON.stringify(d1)).toMatchObject({ ok: true });
+  const id = d1.value as number;
+  const logs = c.lines.filter((x) => x.ev === "log" && x.run === first).map((x) => String(x.text));
+  expect(logs).toEqual([expect.stringContaining(`tabs you have open here (1): site:${id} ${origins.api}/agent-site. Next time browser.resume("site:${id}")`)]);
+
+  // Straight after, and by another run: the same page, pressed twice now.
+  const again = await start(
+    c,
+    `const tab = await browser.resume("site:${id}");
+     await tab.click("Press me");
+     const no = [];
+     for (const other of ["site:mine", "site:gone"]) await browser.resume(other).catch((e) => no.push(e.code));
+     await tab.shot("again");
+     return { id: tab.id, tabs: (await browser.tabs()).length, no };`,
+  );
+  const d2 = await done(c, again);
+  expect(d2, JSON.stringify(d2)).toMatchObject({ ok: true, value: { id, tabs: 1, no: ["refused", "closed"] } });
+  expect(await inTab("window.__pressed")).toBe(2);
+  expect((await heard()).filter((e) => e.kind === "open")).toHaveLength(1);
+
+  // A page that hands over a tab of the person's for the one asked: refused.
+  const theirs = await l.page.evaluate(
+    (src) =>
+      new Promise<number>((resolve) => {
+        const v = document.createElement("webview") as HTMLElement & { getWebContentsId(): number };
+        v.setAttribute("partition", "persist:mafold-sites");
+        v.setAttribute("src", src);
+        v.style.cssText = "position:fixed;left:0;top:0;width:400px;height:300px;display:flex";
+        v.addEventListener(
+          "dom-ready",
+          () => {
+            const n = v.getWebContentsId();
+            (window as unknown as { __tabs: Map<number, HTMLElement> }).__tabs.set(n, v);
+            resolve(n);
+          },
+          { once: true },
+        );
+        document.body.append(v);
+      }),
+    `${origins.api}/agent-site`,
+  );
+  const swap = await start(c, `try { await browser.resume("site:${theirs}"); return "got it"; } catch (e) { return e.code; }`);
+  expect(await done(c, swap)).toMatchObject({ ok: true, value: "tab" });
+});
+
+// A tab put to rest (site-rest) has its scripts paused by the debugger: taken
+// back, they run, and the run works in it.
+test("a tab gone still wakes when a run takes it back", async () => {
+  await open();
+  await l.page.evaluate((agent) => {
+    const host = (window as unknown as { mafoldHost: { on(n: string, cb: (e: Record<string, unknown>) => void): () => void; browserRuns: { row(ask: string, row: unknown): void; tab(ask: string, tab: number | null): void } } }).mafoldHost;
+    host.on("browser-runs", (e) => {
+      const ids = [...(window as unknown as { __tabs: Map<number, HTMLElement> }).__tabs.keys()];
+      if (e.kind === "row") host.browserRuns.row(e.ask as string, { closed: 0, tabs: ids.map((n) => ({ id: `site:${n}`, kind: "site", url: "https://a.example/", title: "", by: agent })) });
+      if (e.kind === "resume") host.browserRuns.tab(e.ask as string, Number(String(e.tab).slice(5)));
+    });
+  }, AGENT);
+  const c = await knock();
+  const id = (await done(c, await start(c, `return (await browser.open(${JSON.stringify(`${origins.api}/agent-site`)})).id;`))).value as number;
+  const still = await l.page.evaluate((n) => (window as unknown as { mafoldHost: { freezeSite(tab: number, on: boolean): Promise<boolean> } }).mafoldHost.freezeSite(n, true), id);
+  expect(still).toBe(true);
+  const d = await done(c, await start(c, `const tab = await browser.resume("site:${id}"); await tab.click("Press me"); return (await tab.read()).text.length > 0;`));
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true, value: true });
+  expect(await inTab("window.__pressed")).toBe(1);
+});
+
 // A profile of the agent's own: made on macOS, where Mafold's profiles are;
 // said plainly not to be there elsewhere, and nothing runs.
 test("an agent's own profile: made once and used again, or refused where there are none", async () => {

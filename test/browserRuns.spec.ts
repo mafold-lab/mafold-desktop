@@ -14,22 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/main/log", () => ({ log: () => {} }));
 
 import { Door, type DoorClient, type DoorKey } from "../src/main/browserRuns/door";
-import {
-  CDP_ALLOWED,
-  CDP_TYPING,
-  LineReader,
-  MAX_PROGRAM,
-  MAX_RUN_MS,
-  MAX_VALUE,
-  ownProfileName,
-  readDoorRequest,
-  readOutcome,
-  readRunCall,
-  pickFiles,
-  RUN_MS,
-  syntaxError,
-  wrapProgram,
-} from "../src/main/browserRuns/plan";
+import { BROWSER_NAMES, callHelp, CDP_ALLOWED, CDP_TYPING, leftOpen, LineReader, MAX_PROGRAM, MAX_RUN_MS, MAX_VALUE, namesToo, ownProfileName, pickFiles, readDoorRequest, readOutcome, readRunCall, RUN_MS, syntaxError, TAB_NAMES, wrapProgram } from "../src/main/browserRuns/plan";
 
 const TOKEN = "a".repeat(64);
 
@@ -87,6 +72,8 @@ describe("the program's calls", () => {
     expect(call({ op: "tabs" })).toEqual({ op: "tabs" });
     expect(call({ op: "row" })).toEqual({ op: "row" });
     expect(call({ op: "row", close: ["site:2"] })).toEqual({ op: "row", close: ["site:2"] });
+    expect(call({ op: "resume", id: "site:2" })).toEqual({ op: "resume", id: "site:2" });
+    for (const id of ["", 7, null, "x".repeat(201)]) expect(call({ op: "resume", id })).toBeNull();
     for (const close of ["site:2", [""], [3], null]) expect(call({ op: "row", close })).toBeNull();
     expect(call({ op: "ask", why: "  Approve the\n passkey " })).toEqual({ op: "ask", why: "Approve the passkey" });
     expect(call({ op: "look", tab: 7 })).toEqual({ op: "look", tab: 7 });
@@ -185,6 +172,52 @@ describe("the words a program runs in", () => {
   it("opens a tab into a tab stack by name", async () => {
     const { calls } = await run(`await browser.open("https://a.example/", { stack: "Tokyo flights" }); await browser.open("https://b.example/", {});`, () => ({ value: 1 }));
     expect(calls).toEqual([{ op: "open", url: "https://a.example/", stack: "Tokyo flights" }, { op: "open", url: "https://b.example/" }]);
+  });
+
+  // ops 12-22: an agent guessed `tab.scroll({y})` and `tab.evaluate`, and each
+  // guess was a run of its own.
+  it("says how a call is written when it isn't written so, and what there is", async () => {
+    const by = async (program: string) => {
+      const { calls } = await run(`const tab = await browser.open("https://a.example/"); await ${program};`, () => ({ value: 1 }));
+      const json = JSON.stringify(calls[1]);
+      expect(readRunCall(json), json).toBeNull();
+      return callHelp(json);
+    };
+    expect(await by("tab.scroll({ y: 1200 })")).toContain("tab.scroll(1200) goes down");
+    expect(await by('tab.key("Return")')).toContain("Enter");
+    expect(await by('tab.goto("threads.com")')).toContain("https://");
+    expect(callHelp('{"op":"constructor"}')).toBe("not a call the shell knows");
+    expect(callHelp("{")).toBe("not a call the shell knows");
+    expect(callHelp(JSON.stringify({ op: "type", tab: 1, text: "x".repeat(70_000) }))).toContain("characters at most");
+
+    const guessed = await run(`const tab = await browser.open("https://a.example/"); await tab.evaluate(() => 1);`, () => ({ value: 1 }));
+    const said = namesToo((guessed.outcome as { message: string }).message);
+    expect(said).toContain("TypeError: tab.evaluate is not a function");
+    expect(said).toContain("a tab has id, goto, look");
+    // A slip of the program's own, not a guess at what there is.
+    for (const own of ["TypeError: x.map is not a function", "TypeError: x.trim is not a function", "Error: no"]) expect(namesToo(own)).toBe(own);
+    // What it says there is, is what there is.
+    const has = await run(`const tab = await browser.open("https://a.example/"); return [Object.keys(tab), Object.keys(browser)];`, () => ({ value: 1 }));
+    expect(has.outcome).toEqual({ ok: true, value: [TAB_NAMES, BROWSER_NAMES] });
+  });
+
+  it("takes a tab back by its id, or as browser.row() gave it", async () => {
+    const { calls, outcome } = await run(`const [t] = await browser.row(); const a = await browser.resume(t); const b = await browser.resume("site:9"); return [a.id, b.id];`, (c) =>
+      c.op === "row" ? { value: { tabs: [{ id: "site:4", kind: "site" }], closed: 0 } } : { value: c.id === "site:4" ? 12 : 13 },
+    );
+    expect(calls.slice(1)).toEqual([{ op: "resume", id: "site:4" }, { op: "resume", id: "site:9" }]);
+    expect(outcome).toEqual({ ok: true, value: [12, 13] });
+  });
+
+  it("says which tabs the agent has open, its own only, and how to go on in one", () => {
+    const tab = (n: number, more = {}) => ({ id: `site:${n}`, kind: "site" as const, url: `https://${n}.example/`, title: "", by: "opsdu:du", ...more });
+    const said = leftOpen([tab(1), tab(2, { by: "ada:bot" }), tab(3, { by: undefined }), tab(4, { incognito: true }), tab(5)], "opsdu:du");
+    expect(said).toContain("tabs you have open here (2): site:1 https://1.example/ · site:5 https://5.example/.");
+    expect(said).toContain('browser.resume("site:5")');
+    expect(leftOpen([tab(2, { by: "ada:bot" })], "opsdu:du")).toBe("");
+    const many = leftOpen(Array.from({ length: 30 }, (_, i) => tab(i)), "opsdu:du");
+    expect(many).toContain("(30)");
+    expect(many.match(/https:/g)).toHaveLength(10);
   });
 
   it("calls an agent's own profile by its handle", () => {

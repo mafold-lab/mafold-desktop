@@ -24,6 +24,8 @@ interface Ask {
   profile: string;
   /** The newest contents when it was asked: the tab is newer. */
   after: number;
+  /** A tab taken back (`resume`): one this agent's run held will do too. */
+  agent?: string;
   timer: NodeJS.Timeout;
   done: (c: WebContents | null) => void;
 }
@@ -62,6 +64,11 @@ export class AgentTabs {
   private readonly asks = new Map<string, Ask>();
   private readonly rows = new Map<string, (row: BrowserRow | null) => void>();
   private readonly held = new Map<WebContents, Held>();
+  /** Whose run held each tab, kept once the run is over: what an agent may
+   *  take back, whatever the page says. */
+  private readonly whose = new WeakMap<WebContents, string>();
+  /** Tabs just let go, until our debugger is off them. */
+  private readonly going = new WeakMap<WebContents, Promise<unknown>>();
 
   constructor(
     private readonly shell: Shell,
@@ -82,24 +89,39 @@ export class AgentTabs {
 
   /** Ask the page for a tab on `url`, in the tab stack `stack` names: the tab,
    *  held for the run, or null. */
-  open(run: TabRun, url: string, stack?: string): Promise<WebContents | null> {
+  async open(run: TabRun, url: string, stack?: string): Promise<WebContents | null> {
+    const c = await this.askTab(run.profile, undefined, (ask) => ({ kind: "open", ask, run: run.id, agent: run.agent, profile: run.profile, url, ...(stack ? { stack } : {}) }));
+    if (c) this.hold(c, run);
+    return c;
+  }
+
+  /** Ask the page for the tab `tab` names in its row, one an earlier run of
+   *  this agent's left: that tab, held for the run, or null. Loaded all along
+   *  it is the one that run held; loaded for this, it is a new one. */
+  async resume(run: TabRun, tab: string): Promise<WebContents | null> {
+    const c = await this.askTab(run.profile, run.agent, (ask) => ({ kind: "resume", ask, run: run.id, agent: run.agent, profile: run.profile, tab }));
+    if (!c) return null;
+    await this.going.get(c);
+    if (c.isDestroyed()) return null;
+    const hold = () => this.hold(c, run);
+    if (this.shell.siteFreezes) await this.shell.siteFreezes.wake(c, hold);
+    else hold();
+    return c.isDestroyed() || this.held.get(c)?.run !== run.id ? null : c;
+  }
+
+  private askTab(profile: string, agent: string | undefined, event: (ask: string) => BrowserRunsEvent): Promise<WebContents | null> {
     const ask = randomUUID();
     const after = Math.max(0, ...electronWebContents.getAllWebContents().map((w) => w.id));
-    const got = new Promise<WebContents | null>((done) => {
+    return new Promise((done) => {
       const timer = setTimeout(() => this.settle(ask, null), BROWSER_RUN_ASK_MS);
-      this.asks.set(ask, { profile: run.profile, after, timer, done });
-    });
-    const ev: BrowserRunsEvent = { kind: "open", ask, run: run.id, agent: run.agent, profile: run.profile, url, ...(stack ? { stack } : {}) };
-    this.shell.emit("browser-runs", JSON.stringify(ev));
-    return got.then((c) => {
-      if (c) this.hold(c, run);
-      return c;
+      this.asks.set(ask, { profile, after, agent, timer, done });
+      this.shell.emit("browser-runs", JSON.stringify(event(ask)));
     });
   }
 
   /** The tabs open in the app, whoever's, once the page has closed those
-   *  `close` names; null unanswered. */
-  row(run: TabRun, close?: string[]): Promise<BrowserRow | null> {
+   *  `close` names; null unanswered for `ms`. */
+  row(run: TabRun, close?: string[], ms = BROWSER_RUN_ASK_MS): Promise<BrowserRow | null> {
     const ask = randomUUID();
     return new Promise((done) => {
       const settle = (row: BrowserRow | null) => {
@@ -107,7 +129,7 @@ export class AgentTabs {
         this.rows.delete(ask);
         done(row);
       };
-      const timer = setTimeout(() => settle(null), BROWSER_RUN_ASK_MS);
+      const timer = setTimeout(() => settle(null), ms);
       this.rows.set(ask, settle);
       const ev: BrowserRunsEvent = { kind: "row", ask, run: run.id, agent: run.agent, ...(close ? { close } : {}) };
       this.shell.emit("browser-runs", JSON.stringify(ev));
@@ -145,7 +167,8 @@ export class AgentTabs {
   /** `tab`, if it is the tab made for `a`. */
   private made(tab: number, a: Ask): WebContents | null {
     const c = electronWebContents.fromId(tab);
-    if (!c || c.isDestroyed() || c.getType() !== "webview" || c.id <= a.after || this.held.has(c)) return null;
+    if (!c || c.isDestroyed() || c.getType() !== "webview" || this.held.has(c)) return null;
+    if (c.id <= a.after && (!a.agent || this.whose.get(c) !== a.agent)) return null;
     const host = c.hostWebContents;
     const page = this.shell.page;
     if (!host || !((page && host === page) || this.shell.desk?.hosts(host))) return null;
@@ -155,6 +178,7 @@ export class AgentTabs {
   private hold(c: WebContents, run: TabRun): void {
     const h: Held = { run: run.id, ours: false, frames: new Map(), picks: run.state === "working" };
     this.held.set(c, h);
+    this.whose.set(c, run.agent);
     c.once("destroyed", () => this.held.delete(c));
     c.setBackgroundThrottling(false);
     try {
@@ -245,7 +269,7 @@ export class AgentTabs {
     if (h.heard) c.debugger.removeListener("message", h.heard);
     c.setBackgroundThrottling(true);
     if (!h.ours || !c.debugger.isAttached()) return;
-    void c.debugger
+    const gone = c.debugger
       .sendCommand("Emulation.setFocusEmulationEnabled", { enabled: false })
       .catch(() => undefined)
       .finally(() => {
@@ -255,6 +279,7 @@ export class AgentTabs {
           log("browser run: tab not detached:", String(err));
         }
       });
+    this.going.set(c, gone);
   }
 
   /** Ask the page to close a tab the program is done with. */

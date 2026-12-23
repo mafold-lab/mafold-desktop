@@ -6,7 +6,7 @@
 import { basename, isAbsolute } from "node:path";
 import { Script } from "node:vm";
 
-import { DEFAULT_PROFILE, SITE_AGENT_KEYS, type BrowserRunState, type SiteAgentKey } from "../../shared/desktopHost.generated";
+import { DEFAULT_PROFILE, SITE_AGENT_KEYS, type BrowserRowTab, type BrowserRunState, type SiteAgentKey } from "../../shared/desktopHost.generated";
 import { readAgentName } from "../validate";
 import { MAX_CALL } from "./channels";
 
@@ -161,6 +161,7 @@ export class LineReader {
 
 export type RunCall =
   | { op: "open"; url: string; stack?: string }
+  | { op: "resume"; id: string }
   | { op: "tabs" }
   | { op: "row"; close?: string[] }
   | { op: "ask"; why: string }
@@ -213,11 +214,11 @@ const url = (v: unknown): string | null => {
 };
 const tabId = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
 const words = (v: unknown, max: number): string | null => (typeof v === "string" && v.length > 0 && v.length <= max ? v : null);
-/** A tab stack's name, one line, as long as a stack's may be (client-shared
- *  chatStacks `STACK_TITLE_MAX`); "" for none. */
 /** The most tabs one call closes: more than the app holds. */
 const MAX_CLOSE = 500;
-/** A tab stack's name, or "". */
+const rowId = (v: unknown): string | null => words(v, 200);
+/** A tab stack's name, one line, as long as a stack's may be (client-shared
+ *  chatStacks `STACK_TITLE_MAX`); "" for none. */
 const stackName = (v: unknown): string => (typeof v === "string" ? v.slice(0, 1000).replace(/\s+/g, " ").trim().slice(0, 64).trim() : "");
 const shotName = (v: unknown): string => (typeof v === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(v) ? v : "");
 
@@ -236,10 +237,14 @@ export function readRunCall(json: unknown): RunCall | null {
     const stack = stackName(o.stack);
     return u ? { op: "open", url: u, ...(stack ? { stack } : {}) } : null;
   }
+  if (o.op === "resume") {
+    const id = rowId(o.id);
+    return id ? { op: "resume", id } : null;
+  }
   if (o.op === "tabs") return { op: "tabs" };
   if (o.op === "row") {
     if (o.close === undefined) return { op: "row" };
-    const ids = Array.isArray(o.close) && o.close.length <= MAX_CLOSE && o.close.every((id) => typeof id === "string" && id !== "" && id.length <= 200);
+    const ids = Array.isArray(o.close) && o.close.length <= MAX_CLOSE && o.close.every((id) => rowId(id) !== null);
     return ids ? { op: "row", close: o.close as string[] } : null;
   }
   if (o.op === "ask") return { op: "ask", why: (typeof o.why === "string" ? o.why : "").replace(/\s+/g, " ").trim().slice(0, 200) };
@@ -293,6 +298,58 @@ export function readRunCall(json: unknown): RunCall | null {
       return null;
   }
 }
+
+/** How each call is written: what a program hears for one that isn't. */
+const USAGE: Partial<Record<string, string>> = {
+  open: 'browser.open(url, {stack: "name"}) takes a whole address, https:// or http://',
+  resume: "browser.resume(id) takes the id of a tab you left open, from browser.row()",
+  row: "browser.close(tabs) takes tabs from browser.row(), or their ids",
+  goto: "tab.goto(url) takes a whole address, https:// or http://",
+  click: `tab.click(target) takes a ref from tab.look() ("e12") or the words on the thing, ${MAX_TARGET} characters at most`,
+  fill: `tab.fill(target, text) takes a ref from tab.look() or the field's words, and ${MAX_TEXT} characters at most`,
+  upload: 'tab.upload(target, file) takes a ref from tab.look() or the words on the thing, and the name of a file the run was given ("a.zip"), or a list of them',
+  type: `tab.type(text) takes 1 to ${MAX_TEXT} characters`,
+  key: `tab.key(name) takes one of ${SITE_AGENT_KEYS.join(", ")}`,
+  scroll: "tab.scroll(by) takes a number of pixels: tab.scroll(1200) goes down, tab.scroll(-1200) up",
+  wait: 'tab.wait(ms) takes milliseconds; tab.wait("words", {timeout: ms}) waits for the page to say them',
+  cdp: "tab.cdp(method, params) takes a protocol method's name and an object",
+};
+
+/** What to say of a call `readRunCall` didn't take. */
+export function callHelp(json: unknown): string {
+  if (typeof json === "string" && json.length > MAX_CALL) return `one call is ${MAX_CALL} characters at most`;
+  try {
+    const op = obj(JSON.parse(String(json)))?.op;
+    return (typeof op === "string" && Object.hasOwn(USAGE, op) && USAGE[op]) || "not a call the shell knows";
+  } catch {
+    return "not a call the shell knows";
+  }
+}
+
+/** What a program has (`PRELUDE`). */
+export const BROWSER_NAMES = ["open", "resume", "tabs", "row", "close", "ask"] as const;
+export const TAB_NAMES = ["id", "goto", "look", "click", "fill", "upload", "type", "key", "scroll", "wait", "read", "shot", "cdp", "close"] as const;
+
+/** What a program threw, with what there is when it called something there
+ *  isn't (ops 12-22: `tab.evaluate`, then `Object.keys(tab)` to find out). */
+export function namesToo(message: string): string {
+  const missed = /^TypeError: [\w$.]+\.([\w$]+) is not a function/.exec(message)?.[1];
+  if (!missed || missed in Array.prototype || missed in String.prototype) return message;
+  return `${message}\n(a tab has ${TAB_NAMES.join(", ")}; browser has ${BROWSER_NAMES.join(", ")})`;
+}
+
+/** The tabs an agent has open once its run leaves one, in one line of its log:
+ *  how the next takes one back, and how they go. "" when there are none. */
+export function leftOpen(tabs: readonly BrowserRowTab[], agent: string): string {
+  const mine = tabs.filter((t) => t.by === agent && t.kind === "site" && !t.incognito);
+  if (!mine.length) return "";
+  const said = mine.slice(-MAX_LEFT).map((t) => `${t.id} ${t.url.slice(0, 120)}`);
+  return (
+    `tabs you have open here (${mine.length}): ${said.join(" · ")}. ` +
+    `Next time browser.resume(${JSON.stringify(mine[mine.length - 1].id)}) takes one back as it is, rather than opening another; browser.close([ids]) closes what you are done with.`
+  );
+}
+const MAX_LEFT = 10;
 
 /** What a program may send a tab through the DevTools protocol (the shell's
  *  own, inside the app: no port): the accessibility tree, the page's layout,
@@ -359,9 +416,8 @@ export const grantKey = (agent: string, profile: string): string => `${agent}\n$
 
 // ── the words the program runs in ───────────────────────────────────────────
 
-/** What a program has, in its own page: `browser` (`open`, `tabs`,
- *  `row`, `close`, `ask`), a
- *  tab for each it opened (`goto`, `look`, `click`, `fill`, `upload`, `type`,
+/** What a program has, in its own page: `browser` (`open`, `resume`, `tabs`,
+ *  `row`, `close`, `ask`), a tab for each it opened or took back (`goto`, `look`, `click`, `fill`, `upload`, `type`,
  *  `key`, `scroll`, `wait`, `read`, `shot`, `cdp`, `close`), `console` and `sleep`.
  *  Every call goes out through the preload's `mafoldRun` as JSON, and a call
  *  the shell refused throws an Error with its `code` (`CallError`). */
@@ -407,11 +463,13 @@ export const PRELUDE = `(() => {
     made.set(id, t);
     return t;
   };
+  const idOf = (t) => String(t && t.id !== undefined ? t.id : t);
   const browser = Object.freeze({
     open: async (url, opts) => tab(await call("open", Object.assign({ url: String(url) }, opts && opts.stack ? { stack: String(opts.stack) } : null))),
+    resume: async (what) => tab(await call("resume", { id: idOf(what) })),
     tabs: async () => (await call("tabs")).map(tab),
     row: async () => (await call("row")).tabs,
-    close: async (what) => (await call("row", { close: [].concat(what).map((t) => String(t && t.id !== undefined ? t.id : t)) })).closed,
+    close: async (what) => (await call("row", { close: [].concat(what).map(idOf) })).closed,
     ask: (why) => call("ask", { why: String(why) }),
   });
   return { browser, console, sleep };

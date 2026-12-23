@@ -659,12 +659,19 @@ export const BROWSER_RUN_ENDS: readonly BrowserRunState[] = ["done", "failed", "
  *     「不管什么tabs agent都能关」): close those `close` names, then answer
  *     `browserRuns.row(ask, {tabs, closed})`: the tabs open now, and how many
  *     went. Unanswered within `BROWSER_RUN_ASK_MS`, it's a no.
+ *   - `resume` — a run takes back a tab its agent's earlier run left (ops
+ *     12-22: a run a step left ten tabs of one site): `tab` is its id in the
+ *     row. Only a tab this agent opened (`by`), in `profile`, not private and
+ *     in no run now: mark it, load it if it isn't, and answer as `open`.
+ * A run that `failed` closes the tabs it opened, but none it resumed and none
+ * the person has looked at, pinned or has on screen.
  */
 export type BrowserRunsEvent =
   | { kind: "open"; ask: string; run: string; agent: string; profile: string; url: string; stack?: string }
   | { kind: "state"; run: string; agent: string; profile: string; state: BrowserRunState; why?: string; tabs: number[] }
   | { kind: "close"; run: string; tab: number }
-  | { kind: "row"; ask: string; run: string; agent: string; close?: string[] };
+  | { kind: "row"; ask: string; run: string; agent: string; close?: string[] }
+  | { kind: "resume"; ask: string; run: string; agent: string; profile: string; tab: string };
 
 /** A tab open in the app, as an agent's program sees it (`browser.row()`). */
 export interface BrowserRowTab {
@@ -694,7 +701,7 @@ export interface BrowserRow {
   closed: number;
 }
 
-/** How long a run waits for the page to answer an `open`. */
+/** How long a run waits for the page to answer an `open` or a `resume`. */
 export const BROWSER_RUN_ASK_MS = 10_000;
 
 /** Where sites on the app page keep their logins (`site-tabs`). Never the

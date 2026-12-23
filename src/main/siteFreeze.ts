@@ -144,6 +144,29 @@ export class SiteFreezes {
     return next;
   }
 
+  /** An agent's run takes a tab that may be still (browserRuns/tabs.ts): its
+   *  scripts run again, `hold` makes it the run's, and only then is it muted
+   *  and paused again if it was to be still, which leaves a held tab's scripts
+   *  running. */
+  wake(c: WebContents, hold: () => void): Promise<boolean> {
+    const before = this.queue.get(c) ?? Promise.resolve(true);
+    const next = before.then(async () => {
+      await this.thaw(c);
+      if (c.isDestroyed()) return false;
+      hold();
+      return this.why.get(c)?.size ? this.freeze(c) : true;
+    });
+    const settled = next.catch((err: unknown) => {
+      log("site not woken:", String(err));
+      return false;
+    });
+    this.queue.set(c, settled);
+    void settled.then(() => {
+      if (this.queue.get(c) === settled) this.queue.delete(c);
+    });
+    return settled;
+  }
+
   private watch(c: WebContents): void {
     if (this.watched.has(c)) return;
     this.watched.add(c);

@@ -29,7 +29,7 @@ import { DEFAULT_PROFILE, type BrowserRow, type BrowserRunState, type BrowserRun
 import { MAX_LOG_LINE, RUN_CALL, RUN_LOG } from "./channels";
 import { Door, type DoorClient } from "./door";
 import { PageApi } from "./pageApi";
-import { grantKey, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, OWN_PROFILE, ownProfileName, pickFiles, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
+import { callHelp, grantKey, leftOpen, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, namesToo, OWN_PROFILE, ownProfileName, pickFiles, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
 import { Runner } from "./runner";
 import { AgentTabs } from "./tabs";
 
@@ -82,6 +82,8 @@ interface Run {
 
 /** How often a program hears that a tab wasn't opened for it. */
 const REFUSED_MS = 1_000;
+/** How long a run that is done waits to hear which tabs its agent has. */
+const LEFT_MS = 1_000;
 
 type End = { ok: true; value: unknown } | { ok: false; error: RunError; message?: string };
 
@@ -372,10 +374,21 @@ export class BrowserRuns {
     log("browser run started");
     try {
       const outcome = readOutcome(await runner.run(wrapProgram(req.program)));
-      this.end(run, outcome.ok ? outcome : { ok: false, error: "program", message: outcome.message });
+      if (outcome.ok) await this.sayLeft(run);
+      this.end(run, outcome.ok ? outcome : { ok: false, error: "program", message: namesToo(outcome.message) });
     } catch (err) {
       this.end(run, { ok: false, error: "failed", message: messageOf(err) });
     }
+  }
+
+  /** A run that leaves a tab hears what its agent has open, so that its next
+   *  takes one back or closes them (ops 12-22: ten tabs of one site, one a
+   *  step). A page that doesn't say in time costs it no more than that. */
+  private async sayLeft(run: Run): Promise<void> {
+    if (run.ended || !this.live(run).length) return;
+    const row = await this.tabs.row(run, undefined, LEFT_MS);
+    const said = row && leftOpen(row.tabs, run.agent);
+    if (said) this.log(run, said);
   }
 
   /** Yes once per agent and profile, until the app quits; a no stands as long. */
@@ -464,7 +477,7 @@ export class BrowserRuns {
     const run = this.byRunner.get(sender);
     if (!run || run.ended) return JSON.stringify({ error: "ended" });
     const call = readRunCall(json);
-    if (!call) return JSON.stringify({ error: "call", message: "not a call the shell knows" });
+    if (!call) return JSON.stringify({ error: "call", message: callHelp(json) });
     try {
       const value = await this.perform(run, call);
       return run.ended ? JSON.stringify({ error: "ended" }) : JSON.stringify({ value: value ?? null });
@@ -473,6 +486,24 @@ export class BrowserRuns {
       log("browser run call failed:", call.op, String(err));
       return JSON.stringify({ error: "failed", message: messageOf(err) });
     }
+  }
+
+  /** A tab an earlier run of this agent's left, the run's again. */
+  private async resume(run: Run, id: string): Promise<number> {
+    if (this.live(run).length >= MAX_TABS) throw new RunCallError("tabs", `a run has ${MAX_TABS} tabs at most`);
+    const t = (await this.tabs.row(run))?.tabs.find((x) => x.id === id);
+    if (!t) throw new RunCallError("closed", `no tab open is called "${id}": browser.row() says which are`);
+    if (t.by !== run.agent) throw new RunCallError("refused", "that tab isn't one you opened: open its address in a tab of your own with browser.open(url)");
+    if (t.busy) throw new RunCallError("refused", "a run has that tab now");
+    const c = await this.tabs.resume(run, id);
+    if (!c) throw new RunCallError("tab", `that tab can't be taken back (it is in another profile, or your owner has loaded it again since): browser.open(${JSON.stringify(t.url)}) opens its page again`);
+    if (run.ended) {
+      this.tabs.release(c);
+      throw new RunCallError("ended");
+    }
+    this.adopt(run, c);
+    await landed(c, LOAD_MS);
+    return c.id;
   }
 
   private async perform(run: Run, call: RunCall): Promise<unknown> {
@@ -504,6 +535,7 @@ export class BrowserRuns {
       await landed(c, LOAD_MS);
       return c.id;
     }
+    if (call.op === "resume") return this.resume(run, call.id);
     const c = this.live(run).find((t) => t.id === call.tab);
     if (!c) throw new RunCallError("closed", "that tab is gone");
     switch (call.op) {

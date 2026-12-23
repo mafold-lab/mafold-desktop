@@ -463,7 +463,7 @@ export class PageApi {
   }
 
   private async command(c: WebContents, method: string, params: Record<string, unknown>): Promise<unknown> {
-    if (!CDP_ALLOWED.has(method)) throw new RunCallError("refused", `${method} isn't on the list`);
+    if (!CDP_ALLOWED.has(method)) throw new RunCallError("refused", `${method} isn't on the list (Accessibility.*, Page.getLayoutMetrics, Input.*): a program runs no script in a page, tab.look() and tab.read() say what is there`);
     this.lent(c);
     if (CDP_TYPING.has(method)) await this.notInPassword(c);
     if (!c.debugger.isAttached()) throw new RunCallError("failed", "the tab has no protocol now (DevTools is open on it?)");
