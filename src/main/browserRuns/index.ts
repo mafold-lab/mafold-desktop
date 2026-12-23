@@ -488,14 +488,18 @@ export class BrowserRuns {
     }
   }
 
-  /** A tab an earlier run of this agent's left, the run's again. */
+  /** A tab an earlier run of this agent's left, the run's again — or one the
+   *  run has already, as it is (12-23: a program that took the tab it was
+   *  working in from the row heard «a run has that tab now», of itself). */
   private async resume(run: Run, id: string): Promise<number> {
-    if (this.live(run).length >= MAX_TABS) throw new RunCallError("tabs", `a run has ${MAX_TABS} tabs at most`);
     const t = (await this.tabs.row(run))?.tabs.find((x) => x.id === id);
     if (!t) throw new RunCallError("closed", `no tab open is called "${id}": browser.row() says which are`);
     if (t.by !== run.agent) throw new RunCallError("refused", "that tab isn't one you opened: open its address in a tab of your own with browser.open(url)");
-    if (t.busy) throw new RunCallError("refused", "a run has that tab now");
+    if (!t.busy && this.live(run).length >= MAX_TABS) throw new RunCallError("tabs", `a run has ${MAX_TABS} tabs at most`);
+    // In a run now: the page knows which, and answers only for its own.
     const c = await this.tabs.resume(run, id);
+    if (c && run.tabs.has(c)) return c.id;
+    if (!c && t.busy) throw new RunCallError("refused", "another run of yours has that tab now: wait for it to end, or browser.open(url) a tab of your own");
     if (!c) throw new RunCallError("tab", `that tab can't be taken back (it is in another profile, or your owner has loaded it again since): browser.open(${JSON.stringify(t.url)}) opens its page again`);
     if (run.ended) {
       this.tabs.release(c);

@@ -230,7 +230,8 @@ test("a run hears which tabs it leaves, and the next takes one back as it was", 
     host.on("browser-runs", (e) => {
       const ids = [...w.__tabs.keys()];
       const url = (n: number) => (w.__tabs.get(n) as HTMLElement & { getURL(): string }).getURL();
-      if (e.kind === "row") host.browserRuns.row(e.ask as string, { closed: 0, tabs: [...ids.map((n) => ({ id: `site:${n}`, kind: "site", url: url(n), title: "", by: agent })), { id: "site:mine", kind: "site", url: "https://mine.example/", title: "" }] });
+      const busy = (window as unknown as { __busy?: boolean }).__busy;
+      if (e.kind === "row") host.browserRuns.row(e.ask as string, { closed: 0, tabs: [...ids.map((n) => ({ id: `site:${n}`, kind: "site", url: url(n), title: "", by: agent, ...(busy ? { busy: true } : {}) })), { id: "site:mine", kind: "site", url: "https://mine.example/", title: "" }] });
       if (e.kind === "resume") host.browserRuns.tab(e.ask as string, Number(String(e.tab).slice(5)));
     });
   }, AGENT);
@@ -256,6 +257,26 @@ test("a run hears which tabs it leaves, and the next takes one back as it was", 
   expect(d2, JSON.stringify(d2)).toMatchObject({ ok: true, value: { id, tabs: 1, no: ["refused", "closed"] } });
   expect(await inTab("window.__pressed")).toBe(2);
   expect((await heard()).filter((e) => e.kind === "open")).toHaveLength(1);
+
+  // 12-23: the tab it is working in, taken from the row, is its own — as many
+  // times as it asks — while another run's stays that run's.
+  const busy = (on: boolean) => l.page.evaluate((b) => void ((window as unknown as { __busy: boolean }).__busy = b), on);
+  await busy(true);
+  const other = await start(c, `await browser.resume("site:${id}"); console.log("has it"); await sleep(60000);`);
+  await expect.poll(() => c.lines.some((e) => e.ev === "log" && e.run === other && e.text === "has it")).toBe(true);
+  const own = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(`${origins.api}/agent-site`)});
+     const same = await browser.resume("site:" + tab.id);
+     await same.click("Press me");
+     const no = await browser.resume("site:${id}").then(() => "got it", (e) => e.code + ": " + e.message);
+     return { same: same === tab, tabs: (await browser.tabs()).length, no };`,
+  );
+  const d3 = await done(c, own);
+  expect(d3, JSON.stringify(d3)).toMatchObject({ ok: true, value: { same: true, tabs: 1, no: expect.stringContaining("refused: another run of yours has that tab now") } });
+  c.send({ op: "stop", run: other });
+  await done(c, other);
+  await busy(false);
 
   // A page that hands over a tab of the person's for the one asked: refused.
   const theirs = await l.page.evaluate(

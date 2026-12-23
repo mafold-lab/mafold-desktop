@@ -662,7 +662,8 @@ export const BROWSER_RUN_ENDS: readonly BrowserRunState[] = ["done", "failed", "
  *   - `resume` — a run takes back a tab its agent's earlier run left (ops
  *     12-22: a run a step left ten tabs of one site): `tab` is its id in the
  *     row. Only a tab this agent opened (`by`), in `profile`, not private and
- *     in no run now: mark it, load it if it isn't, and answer as `open`.
+ *     in no run now: mark it, load it if it isn't, and answer as `open`. One
+ *     `run` has already: answer with it, as it is.
  * A run that `failed` closes the tabs it opened, but none it resumed and none
  * the person has looked at, pinned or has on screen.
  */

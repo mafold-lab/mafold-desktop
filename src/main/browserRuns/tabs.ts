@@ -24,8 +24,9 @@ interface Ask {
   profile: string;
   /** The newest contents when it was asked: the tab is newer. */
   after: number;
-  /** A tab taken back (`resume`): one this agent's run held will do too. */
-  agent?: string;
+  /** The run taking a tab back (`resume`): one its agent's run held will do
+   *  too, or one it holds itself. */
+  by?: { run: string; agent: string };
   timer: NodeJS.Timeout;
   done: (c: WebContents | null) => void;
 }
@@ -90,17 +91,19 @@ export class AgentTabs {
   /** Ask the page for a tab on `url`, in the tab stack `stack` names: the tab,
    *  held for the run, or null. */
   async open(run: TabRun, url: string, stack?: string): Promise<WebContents | null> {
-    const c = await this.askTab(run.profile, undefined, (ask) => ({ kind: "open", ask, run: run.id, agent: run.agent, profile: run.profile, url, ...(stack ? { stack } : {}) }));
+    const c = await this.askTab(run.profile, null, (ask) => ({ kind: "open", ask, run: run.id, agent: run.agent, profile: run.profile, url, ...(stack ? { stack } : {}) }));
     if (c) this.hold(c, run);
     return c;
   }
 
   /** Ask the page for the tab `tab` names in its row, one an earlier run of
-   *  this agent's left: that tab, held for the run, or null. Loaded all along
+   *  this agent's left, or one the run has: that tab, held for the run, or
+   *  null. Loaded all along
    *  it is the one that run held; loaded for this, it is a new one. */
   async resume(run: TabRun, tab: string): Promise<WebContents | null> {
-    const c = await this.askTab(run.profile, run.agent, (ask) => ({ kind: "resume", ask, run: run.id, agent: run.agent, profile: run.profile, tab }));
+    const c = await this.askTab(run.profile, { run: run.id, agent: run.agent }, (ask) => ({ kind: "resume", ask, run: run.id, agent: run.agent, profile: run.profile, tab }));
     if (!c) return null;
+    if (this.held.get(c)?.run === run.id) return c;
     await this.going.get(c);
     if (c.isDestroyed()) return null;
     const hold = () => this.hold(c, run);
@@ -109,12 +112,12 @@ export class AgentTabs {
     return c.isDestroyed() || this.held.get(c)?.run !== run.id ? null : c;
   }
 
-  private askTab(profile: string, agent: string | undefined, event: (ask: string) => BrowserRunsEvent): Promise<WebContents | null> {
+  private askTab(profile: string, by: { run: string; agent: string } | null, event: (ask: string) => BrowserRunsEvent): Promise<WebContents | null> {
     const ask = randomUUID();
     const after = Math.max(0, ...electronWebContents.getAllWebContents().map((w) => w.id));
     return new Promise((done) => {
       const timer = setTimeout(() => this.settle(ask, null), BROWSER_RUN_ASK_MS);
-      this.asks.set(ask, { profile, after, agent, timer, done });
+      this.asks.set(ask, { profile, after, ...(by ? { by } : {}), timer, done });
       this.shell.emit("browser-runs", JSON.stringify(event(ask)));
     });
   }
@@ -167,8 +170,10 @@ export class AgentTabs {
   /** `tab`, if it is the tab made for `a`. */
   private made(tab: number, a: Ask): WebContents | null {
     const c = electronWebContents.fromId(tab);
-    if (!c || c.isDestroyed() || c.getType() !== "webview" || this.held.has(c)) return null;
-    if (c.id <= a.after && (!a.agent || this.whose.get(c) !== a.agent)) return null;
+    if (!c || c.isDestroyed() || c.getType() !== "webview") return null;
+    const held = this.held.get(c);
+    if (held && held.run !== a.by?.run) return null;
+    if (c.id <= a.after && (!a.by || this.whose.get(c) !== a.by.agent)) return null;
     const host = c.hostWebContents;
     const page = this.shell.page;
     if (!host || !((page && host === page) || this.shell.desk?.hosts(host))) return null;
