@@ -1,0 +1,58 @@
+name: desktop pr tests
+on: { push: { branches: ["pr-test/**"] } }
+concurrency: { group: "${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, name: s1, args: '--shard=1/4'}
+          - {os: ubuntu-latest, name: s2, args: '--shard=2/4'}
+          - {os: ubuntu-latest, name: s3, args: '--shard=3/4'}
+          - {os: ubuntu-latest, name: s4, args: '--shard=4/4'}
+          - {os: macos-latest, name: s1, args: '--shard=1/4'}
+          - {os: macos-latest, name: s2, args: '--shard=2/4'}
+          - {os: macos-latest, name: s3, args: '--shard=3/4'}
+          - {os: macos-latest, name: s4, args: '--shard=4/4'}
+          - {os: windows-2025, name: s1, args: '--shard=1/4'}
+          - {os: windows-2025, name: s2, args: '--shard=2/4'}
+          - {os: windows-2025, name: s3, args: '--shard=3/4'}
+          - {os: windows-2025, name: s4, args: '--shard=4/4'}
+          - {os: windows-2022, name: bar, args: windowsBar}
+          - {os: windows-2022, name: shape, args: windowShape}
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.os }} ${{ matrix.name }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: package-lock.json }
+      - run: npm ci
+      - run: node scripts/build.mjs
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          npx playwright install-deps chromium
+          sudo apt-get install -y --no-install-recommends xvfb xdotool
+      # No graphics card here: Windows' effects are forced on, as on a person's PC.
+      - name: Windows screen and effects
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "$_" }
+          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize EnableTransparency 1 -Type DWord
+          Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\Dwm ForceEffectMode 2 -Type DWord
+          Stop-Process -Name dwm -Force; Start-Sleep 4
+          # The runner's own console and a dialog about its paging file are over the app's window.
+          Add-Type -Namespace W -Name S -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);'
+          Get-Process | ? { $_.MainWindowHandle -ne 0 } | % { "$($_.Name) | $($_.MainWindowTitle)"; if ($_.MainWindowTitle -eq 'System Properties') { [void]$_.CloseMainWindow() } else { [void][W.S]::ShowWindow($_.MainWindowHandle, 6) } }
+          Start-Sleep 2; Get-CimInstance Win32_OperatingSystem | % { "free MB $($_.FreePhysicalMemory / 1024)" }
+      - name: E2E
+        shell: bash
+        env: { WINDOWS_EFFECTS: "${{ runner.os == 'Windows' && '1' || '' }}" }
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} npx playwright test ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "e2e-${{ matrix.os }}-${{ matrix.name }}", path: test-results, if-no-files-found: warn, retention-days: 7 }
