@@ -44,6 +44,9 @@ for (const [target, dir] of Object.entries(TARGETS)) {
     execFileSync("tar", ["xzf", "a.tar.gz"], { cwd: tmp });
     copyFileSync(join(tmp, name, "CuaDriver.app/Contents/MacOS/cua-driver"), join(out, "cua-driver"));
     chmodSync(join(out, "cua-driver"), 0o755);
+    // Its signature is its bundle's: taken out, macOS kills it as it starts
+    // (desktop@0.1.51's first build). Signed for this machine until the app's is.
+    if (process.platform === "darwin") execFileSync("codesign", ["--force", "--sign", "-", join(out, "cua-driver")]);
     // Its licence, and those of what it is made of, go with it.
     copyFileSync(join(tmp, name, "LICENSE"), join(out, "cua-driver.LICENSE.txt"));
     copyFileSync(join(tmp, name, "THIRD_PARTY_NOTICES.md"), join(out, "cua-driver.NOTICES.md"));
