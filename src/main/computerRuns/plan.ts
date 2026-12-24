@@ -24,6 +24,8 @@ export interface AppInfo {
   id: string;
   name: string;
   running: boolean;
+  /** 0 while it isn't running. */
+  pid: number;
 }
 
 /** `no`: never. `look`: seen, not touched. `yes`: once the person said so. */
@@ -114,7 +116,7 @@ export function readApps(v: unknown): AppInfo[] {
     const a = obj(x);
     if (!a || typeof a.name !== "string" || typeof a.bundle_id !== "string" || !a.bundle_id) continue;
     const was = byId.get(a.bundle_id);
-    byId.set(a.bundle_id, { id: a.bundle_id, name: was?.name ?? a.name.slice(0, 120), running: a.running === true || !!was?.running });
+    byId.set(a.bundle_id, { id: a.bundle_id, name: was?.name ?? a.name.slice(0, 120), running: a.running === true || !!was?.running, pid: a.running === true && typeof a.pid === "number" && a.pid > 0 ? a.pid : (was?.pid ?? 0) });
   }
   return [...byId.values()];
 }
@@ -125,11 +127,16 @@ export interface AppWindow {
   id: number;
   pid: number;
   title: string;
+  /** Where on the screen. */
+  x: number;
+  y: number;
   w: number;
   h: number;
   /** Shown now: not minimised, on this desktop. */
   shown: boolean;
   /** Higher is nearer the front. */
+  /** On another desktop (Space) of theirs: open, though not on the screen. */
+  away: boolean;
   z: number;
 }
 
@@ -144,10 +151,17 @@ export function readWindows(v: unknown): AppWindow[] {
     if (!w || !b || typeof w.window_id !== "number" || typeof w.pid !== "number") continue;
     const [ww, wh] = [Number(b.width) || 0, Number(b.height) || 0];
     if (ww < 40 || wh < 40) continue;
-    out.push({ id: w.window_id, pid: w.pid, title: typeof w.title === "string" ? w.title.slice(0, 300) : "", w: Math.round(ww), h: Math.round(wh), shown: w.is_on_screen !== false, z: Number(w.z_index) || 0 });
+    out.push({ id: w.window_id, pid: w.pid, title: typeof w.title === "string" ? w.title.slice(0, 300) : "", x: Number(b.x) || 0, y: Number(b.y) || 0, w: Math.round(ww), h: Math.round(wh), shown: w.is_on_screen !== false, away: w.on_current_space === false, z: Number(w.z_index) || 0 });
   }
   return out.sort((a, b) => Number(b.shown) - Number(a.shown) || b.z - a.z);
 }
+
+/** Lower than this, a window is a strip an app floats over the rest (WeChat's
+ *  is 240×51), never the one a program means without naming it. */
+const STRIP_H = 80;
+
+/** Whether an app has a window to work in as it is. */
+export const hasWindow = (windows: readonly AppWindow[]): boolean => windows.some((w) => (w.shown || w.away) && w.h >= STRIP_H);
 
 /** The window a call means: the one it named, or the front one. */
 export function pickWindow(windows: readonly AppWindow[], id: number | undefined, app: string): AppWindow {
@@ -157,7 +171,8 @@ export function pickWindow(windows: readonly AppWindow[], id: number | undefined
     return w;
   }
   if (!windows.length) throw new RunCallError("missing", `${app} has no window open`);
-  return windows[0];
+  const shown = windows.filter((w) => w.shown);
+  return (shown.length ? shown : windows).find((w) => w.h >= STRIP_H) ?? windows[0];
 }
 
 // ── the program's calls ─────────────────────────────────────────────────────
@@ -372,6 +387,9 @@ export interface Ref {
   token: string;
   secret: boolean;
   name: string;
+  role: string;
+  /** Where on the screen, where the driver says. */
+  frame?: { x: number; y: number; w: number; h: number };
 }
 
 const role = (r: unknown): string =>
@@ -379,6 +397,12 @@ const role = (r: unknown): string =>
     .replace(/^AX/, "")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .toLowerCase();
+
+const readFrame = (v: unknown): Pick<Ref, "frame"> => {
+  const f = obj(v);
+  const [x, y, w, h] = [f?.x, f?.y, f?.w, f?.h].map(Number);
+  return w > 0 && h > 0 && Number.isFinite(x) && Number.isFinite(y) ? { frame: { x, y, w, h } } : {};
+};
 
 const isSecret = (e: Record<string, unknown>): boolean => /secure|password/i.test(`${String(e.role ?? "")} ${String(e.subrole ?? "")}`);
 
@@ -396,7 +420,7 @@ export function readLook(data: Record<string, unknown>, title: string): { look: 
     // The driver labels a filled field with what is in it: its own title, if it has one, is the name.
     const filled = e.label === e.value && typeof e.title === "string" && e.title !== "";
     const name = String((secret ? (e.title ?? e.description ?? e.placeholder) : filled ? e.title : e.label) ?? "").slice(0, 200);
-    refs.set(ref, { token: e.element_token, secret, name });
+    refs.set(ref, { token: e.element_token, secret, name, role: role(e.role), ...readFrame(e.frame) });
     if (items.length >= MAX_ITEMS) {
       hidden += 1;
       continue;
@@ -405,7 +429,7 @@ export function readLook(data: Record<string, unknown>, title: string): { look: 
     items.push({ ref, role: secret ? "password field" : role(e.role), name, ...(value ? { value } : null), ...(e.enabled === false ? { off: true as const } : null) });
   }
   const tree = typeof data.tree_markdown === "string" ? data.tree_markdown : "";
-  const text = refs.size && [...refs.values()].some((r) => r.secret) ? dropSecrets(tree) : tree;
+  const text = dropSecrets(tree, refs);
   const few = items.length < 15;
   const why = data.degraded === true && typeof data.degraded_reason === "string" ? data.degraded_reason.slice(0, 400) : "";
   const note = hidden ? `${hidden} more: look({find: "words"}) for one of them` : few ? `this window names little of what is in it${why ? ` (${why})` : ""}: take app.shot() and use {x, y} of the picture` : "";
@@ -422,11 +446,18 @@ export function readLook(data: Record<string, unknown>, title: string): { look: 
   };
 }
 
-/** What a password field holds (dots, or not) stays out of the text too. */
-const dropSecrets = (tree: string): string =>
+/** What a password field holds (dots, or not) stays out of the text too. The
+ *  driver's own row for one says only its role, which is a plain text field's:
+ *  the row is written anew, from its ref. */
+const dropSecrets = (tree: string, refs: ReadonlyMap<string, Ref>): string =>
   tree
     .split("\n")
-    .map((l) => (/secure|password/i.test(l) ? l.replace(/ = "[^"]*"/, "") : l))
+    .map((l) => {
+      const row = /^(\s*- )\[(\d+)\]/.exec(l);
+      const ref = row && refs.get(`e${row[2]}`);
+      if (ref?.secret) return `${row![1]}[${row![2]}] password field${ref.name ? ` "${ref.name}"` : ""}`;
+      return /AXSecure/i.test(l) ? l.replace(/ = ".*"/, "") : l;
+    })
     .join("\n");
 
 /** The one thing a program's words mean, of what the last look listed. */

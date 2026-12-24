@@ -12,12 +12,17 @@
 // (plan.ts `appRule`). While a run has an app the bar at the top of the
 // screen says who works where, with Take over / Hand back and Stop.
 //
+// The person comes first (hands.ts): a press, a scroll or a key of theirs in
+// the app the run is in is Take over, and Escape twice there is Stop; what
+// they do in other apps is nothing to it. A press that sends, pays or deletes
+// waits for their yes, each time, whatever they allowed before (care.ts).
+//
 // The program runs where a browser run's does (browserRuns/runner.ts): a
 // sandboxed page with no network. What works the windows is the driver
 // (driver.ts), a program of its own that lives as long as the run.
 
 import { randomUUID } from "node:crypto";
-import { dialog } from "electron";
+import { dialog, nativeImage } from "electron";
 
 import { MAX_LOG_LINE } from "../browserRuns/channels";
 import { Door, type DoorClient } from "../browserRuns/door";
@@ -28,10 +33,12 @@ import { log } from "../log";
 import type { Shell } from "../shell";
 import type { BrowserRunState, ComputerRunFace, ComputerRunsEvent } from "../../shared/desktopHost.generated";
 import { grantsOf, openGrant, type Grants } from "./access";
+import { careOfKeys, careOfPress, ESC_MS, middleOf, thingAt, typesReturn, type Care } from "./care";
 import { Driver } from "./driver";
+import type { Hand, Hands } from "./hands";
 import type { ComputerAct } from "./pages";
 import {
-  appRule, byWords, computerCallHelp, computerNamesToo, MAX_APPS, MAX_COMPUTER_RUNS, MAX_ITEMS, pickApp, pickWindow, readApps, readComputerCall, readDone, readLook, readWindows, wrapComputerProgram,
+  appRule, byWords, computerCallHelp, computerNamesToo, hasWindow, MAX_APPS, MAX_COMPUTER_RUNS, MAX_ITEMS, pickApp, pickWindow, readApps, readComputerCall, readDone, readLook, readWindows, wrapComputerProgram,
   type Answer, type AppInfo, type AppRule, type AppWindow, type ComputerCall, type Ref, type Target,
 } from "./plan";
 import { AccessPanel, Bar } from "./windows";
@@ -43,7 +50,23 @@ interface OpenApp {
   pid: number;
   /** The last look: which window, and what its refs stand for. */
   seen: { window: number; refs: Map<string, Ref> } | null;
+  /** What the run wrote here since the person last let something go out. */
+  wrote: string | null;
+  /** When the person's hands were last on it. */
+  touched: number;
 }
+
+/** A press that waits for the person's yes. */
+interface Asking {
+  care: Care;
+  where: string;
+  what: string;
+  picture: string;
+  at: { x: number; y: number } | null;
+  answer: (a: "yes" | "no" | "always") => void;
+}
+
+type Act = Exclude<ComputerCall, { op: "apps" | "open" | "ask" | "windows" | "look" | "shot" }>;
 
 interface Run {
   id: string;
@@ -57,6 +80,14 @@ interface Run {
   state: BrowserRunState;
   why?: string;
   gate: Gate;
+  asking: Asking | null;
+  /** What it does in the apps, one thing after another: what the person was
+   *  shown is what happens. */
+  turn: Promise<unknown>;
+  /** The driver has the app in front for a step the program asked it to. */
+  front: boolean;
+  /** The person's last Escape in the app. */
+  esc: number;
   timer: NodeJS.Timeout | null;
   logged: number;
   shots: number;
@@ -73,6 +104,7 @@ export interface ComputerRunsOptions {
   data: string;
   /** The driver's binary. */
   exe: string;
+  hands: Hands;
   /** The person's yes or no, in the shell's own dialog. */
   confirm: (agent: string, app: AppInfo, rule: AppRule) => Promise<boolean>;
 }
@@ -83,6 +115,12 @@ const GRACE_MS = 15_000;
 const WINDOW_MS = 8_000;
 /** How often the settings are asked about while the panel is up. */
 const GRANT_MS = 1_500;
+/** Hands on an app this lately are still on it when the run comes to it. */
+const TOUCH_MS = 3_000;
+/** Looking a window over for password fields: a big one takes a second or two. */
+const SECRETS_MS = 5_000;
+/** The part of the window's picture a question shows, in its pixels. */
+const SHOWN = { w: 560, h: 200 };
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 2000);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -113,6 +151,8 @@ export class ComputerRuns {
   private readonly runs = new Map<string, Run>();
   private readonly allowed = new Set<string>();
   private readonly refused = new Set<string>();
+  /** Where Return was let once and for all: by agent and app, until Mafold quits. */
+  private readonly returns = new Set<string>();
   private readonly faces = new Map<string, ComputerRunFace>();
   /** One question at a time. */
   private asking: Promise<unknown> = Promise.resolve();
@@ -180,12 +220,36 @@ export class ComputerRuns {
     const run = [...this.runs.values()].find((r) => !r.ended && r.at);
     if (!run) return;
     if (a === "stop") this.end(run, { ok: false, error: "stopped" });
-    else if (a === "take") {
-      run.gate.shut();
-      this.set(run, "yours");
-    } else if (a === "hand") {
+    else if (a === "yes" || a === "no" || a === "always") run.asking?.answer(a);
+    else if (a === "take") this.take(run);
+    else if (a === "hand" && !run.asking) {
       this.set(run, "working");
       run.gate.open();
+    }
+  }
+
+  private take(run: Run): void {
+    if (run.asking) return;
+    run.gate.shut();
+    this.set(run, "yours");
+  }
+
+  /** The person's hands are on an app of theirs. */
+  private hand(h: Hand): void {
+    for (const run of this.runs.values()) {
+      for (const app of run.apps.values()) if (app.pid === h.pid) app.touched = Date.now();
+      if (run.ended || run.at?.pid !== h.pid) continue;
+      if (h.esc) {
+        const twice = Date.now() - run.esc < ESC_MS;
+        run.esc = Date.now();
+        if (twice) {
+          this.end(run, { ok: false, error: "stopped" });
+          continue;
+        }
+      }
+      // A key typed in another app lands here while the driver has this one in front.
+      if (h.kind === "key" && run.front) continue;
+      if (run.state === "working") this.take(run);
     }
   }
 
@@ -195,6 +259,23 @@ export class ComputerRuns {
     const face = this.faces.get(run.agent);
     const name = face?.name || run.agent.slice(run.agent.indexOf(":") + 1);
     const app = run.at.info.name;
+    if (run.asking) {
+      const { care, where, what, picture, at } = run.asking;
+      return this.bar.ask({
+        name,
+        image: face?.image ?? "",
+        accent: face?.accent ?? "",
+        onAccent: face?.onAccent ?? "",
+        title: t(`care.${care}`, { app }),
+        where,
+        what,
+        picture,
+        at,
+        no: t(`care.${care}No`),
+        yes: t(`care.${care}Yes`),
+        always: care === "return" ? t("care.always", { app }) : "",
+      });
+    }
     const who = run.state === "yours" ? "you" : run.state === "needs-you" ? "asked" : "agent";
     this.bar.show({
       name,
@@ -223,7 +304,7 @@ export class ComputerRuns {
 
   private async start(client: DoorClient, req: Extract<DoorRequest, { op: "run" }>): Promise<void> {
     if (this.runs.size >= MAX_COMPUTER_RUNS) return client.send({ ev: "error", error: "busy", id: req.id });
-    const run: Run = { id: randomUUID(), agent: client.agent, client, runner: null, driver: null, apps: new Map(), at: null, state: "working", gate: new Gate(), timer: null, logged: 0, shots: 0, told: false, ended: false };
+    const run: Run = { id: randomUUID(), agent: client.agent, client, runner: null, driver: null, apps: new Map(), at: null, state: "working", gate: new Gate(), asking: null, turn: Promise.resolve(), front: false, esc: 0, timer: null, logged: 0, shots: 0, told: false, ended: false };
     this.runs.set(run.id, run);
     client.send({ ev: "run", id: req.id, run: run.id, files: 0 });
     const wrong = syntaxError(req.program, wrapComputerProgram);
@@ -253,8 +334,10 @@ export class ComputerRuns {
     // The driver first: what it was about to press isn't pressed.
     run.driver?.stop();
     run.runner?.close();
+    run.asking?.answer("no");
     run.gate.open();
     this.runs.delete(run.id);
+    if (!this.runs.size) this.o.hands.watch(null);
     if (run.at) this.bar.close();
     run.state = how.ok ? "done" : how.error === "stopped" || how.error === "closed" ? "stopped" : "failed";
     run.why = undefined;
@@ -391,7 +474,7 @@ export class ComputerRuns {
     // While the person has the app, it waits.
     await run.gate.pass();
     if (run.ended) throw new RunCallError("ended");
-    if (call.op === "apps") return readApps((await (await this.driver(run)).call("list_apps")).data).map((a) => ({ ...a, use: appRule(a.id) }));
+    if (call.op === "apps") return readApps((await (await this.driver(run)).call("list_apps")).data).map(({ pid: _pid, ...a }) => ({ ...a, use: appRule(a.id) }));
     if (call.op === "open") return this.open(run, call.name);
     const app = run.apps.get(call.app);
     if (!app) throw new RunCallError("missing", "open the app first: computer.open(name)");
@@ -399,15 +482,23 @@ export class ComputerRuns {
       run.at = app;
       this.tell(run);
       this.drawBar(run);
+      // They are in it now: it is theirs until they hand it back.
+      if (Date.now() - app.touched < TOUCH_MS) {
+        this.take(run);
+        await run.gate.pass();
+        if (run.ended) throw new RunCallError("ended");
+      }
     }
     const d = await this.driver(run);
     const windows = readWindows((await d.call("list_windows", { pid: app.pid })).data);
-    if (call.op === "windows") return windows.map(({ pid: _pid, z: _z, ...w }) => w);
+    if (call.op === "windows") return windows.map(({ pid: _pid, z: _z, away: _away, ...w }) => w);
     const win = pickWindow(windows, call.window, app.info.name);
     if (call.op === "look") return this.look(d, app, win, call.find);
     if (call.op === "shot") return this.shot(run, d, win, call.name);
     if (app.rule === "look") throw new RunCallError("refused", `${app.info.name} is only for looking at: what is typed there runs as your owner. Run commands with your own tools`);
-    return this.act(run, d, app, win, call);
+    const done = run.turn.then(() => this.act(run, d, app, win, call));
+    run.turn = done.catch(() => undefined);
+    return done;
   }
 
   private async open(run: Run, name: string): Promise<{ id: string; name: string }> {
@@ -419,13 +510,19 @@ export class ComputerRuns {
     if (run.ended) throw new RunCallError("ended");
     await this.access(run);
     const d = await this.driver(run);
-    // Opened behind what the person has in front; one that runs already stays as it is.
-    const opened = await d.call("launch_app", { bundle_id: info.id });
-    const pid = opened.data.pid;
-    if (typeof pid !== "number" || pid <= 0) throw new RunCallError("failed", `${info.name} didn't open: ${opened.text.slice(0, 400)}`);
-    const app: OpenApp = { info, rule, pid, seen: null };
+    let pid = info.pid;
+    // One with a window open is worked in as it is. Launching it again asks it to
+    // reopen, and some (WeChat) come to the front for that, under the person's keys.
+    if (!pid || !hasWindow(readWindows((await d.call("list_windows", { pid })).data))) {
+      const opened = await d.call("launch_app", { bundle_id: info.id });
+      pid = Number(opened.data.pid) || 0;
+      if (pid <= 0) throw new RunCallError("failed", `${info.name} didn't open: ${opened.text.slice(0, 400)}`);
+    }
+    const app: OpenApp = { info, rule, pid, seen: null, wrote: null, touched: 0 };
     run.apps.set(info.id, app);
     run.at = app;
+    // Accessibility is on by now: macOS says nothing of the hands without it.
+    if (!this.o.hands.watch((h) => this.hand(h))) log("computer runs: macOS doesn't say when the person's hands are on an app");
     this.tell(run);
     this.drawBar(run);
     const until = Date.now() + WINDOW_MS;
@@ -434,7 +531,7 @@ export class ComputerRuns {
   }
 
   private async look(d: Driver, app: OpenApp, win: AppWindow, find?: string): Promise<unknown> {
-    const a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: true, screenshot_format: "jpeg", max_elements: MAX_ITEMS, ...(find ? { query: find } : null) });
+    const a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: true, screenshot_format: "jpeg", tree_format: "both", max_elements: MAX_ITEMS, ...(find ? { query: find } : null) });
     const { look, refs } = readLook(a.data, win.title);
     app.seen = { window: win.id, refs };
     return { window: win.id, ...look };
@@ -470,7 +567,7 @@ export class ComputerRuns {
   private async noSecrets(run: Run, d: Driver, win: AppWindow): Promise<void> {
     let a: Answer;
     try {
-      a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: false, max_elements: 2000 }, { session: `mafold-${run.id}-check` });
+      a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: false, tree_format: "elements", max_elements: 2000, timeout_ms: SECRETS_MS }, { session: `mafold-${run.id}-check` });
     } catch {
       return; // a window that says nothing of itself has nothing to go by
     }
@@ -478,16 +575,98 @@ export class ComputerRuns {
       throw new RunCallError("password", "this window has a password field: say which field you mean by its ref, app.type(text, {at: \"e12\"}), and never the password's");
   }
 
-  private async act(run: Run, d: Driver, app: OpenApp, win: AppWindow, call: Exclude<ComputerCall, { op: "apps" | "open" | "ask" | "windows" | "look" | "shot" }>): Promise<unknown> {
+  /** The window's picture as it is now, apart from the program's own looks. */
+  private async pictureNow(run: Run, d: Driver, win: AppWindow): Promise<{ jpeg: Buffer; w: number; h: number } | null> {
+    try {
+      const a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: true, include_accessibility_tree: false, screenshot_format: "jpeg" }, { session: `mafold-${run.id}-check` });
+      const [w, h] = [Number(a.data.screenshot_width) || 0, Number(a.data.screenshot_height) || 0];
+      return a.picture && w && h ? { jpeg: Buffer.from(a.picture, "base64"), w, h } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** What the person is asked before this, if anything is: what the thing is
+   *  called, by the app or in the window's picture. */
+  private async careOf(run: Run, d: Driver, app: OpenApp, win: AppWindow, call: Act): Promise<Pick<Asking, "care" | "what" | "picture" | "at"> | null> {
+    let care: Care | null = null;
+    let what = "";
+    let ref: Ref | null = null;
+    let at: { x: number; y: number } | null = null;
+    let pic: Awaited<ReturnType<ComputerRuns["pictureNow"]>> = null;
+    if (call.op === "click" && call.button === "left") {
+      if ("x" in call.target) {
+        at = call.target;
+        pic = await this.pictureNow(run, d, win);
+        if (app.seen?.window === win.id && pic) ref = thingAt(app.seen.refs.values(), win, pic, at.x, at.y);
+        const words = pic ? await this.o.hands.read(pic.jpeg, at.x, at.y).catch(() => null) : null;
+        what = ref?.name || words || "";
+        care = careOfPress([ref?.name, words], app.wrote !== null);
+      } else {
+        ref = this.refOf(app, call.target);
+        what = ref?.name ?? "";
+        care = careOfPress([what], app.wrote !== null);
+      }
+    } else if (call.op === "key") care = careOfKeys(call.keys);
+    else if (call.op === "type" && typesReturn(call.text)) {
+      care = "return";
+      what = call.text;
+    }
+    if (!care || (care === "return" && this.returns.has(grantKey(run.agent, app.info.id)))) return null;
+    pic ??= await this.pictureNow(run, d, win);
+    if (!at && ref && pic) at = middleOf(ref, win, pic);
+    // What goes out is what was written; a payment or a deletion is what was pressed.
+    if (care === "send" || care === "press" || (care === "return" && call.op === "key")) what = app.wrote || what;
+    return { care, what: what.slice(0, 600), ...crop(pic, at) };
+  }
+
+  private refOf(app: OpenApp, t: Exclude<Target, { x: number }>): Ref | null {
+    const refs = app.seen?.refs;
+    return (refs && ("ref" in t ? refs.get(t.ref) : byWords(refs, t.words))) || null;
+  }
+
+  /** The person's yes to one press, in the bar's place. Nothing else of the
+   *  run moves meanwhile. */
+  private async letGo(run: Run, app: OpenApp, win: AppWindow, q: Pick<Asking, "care" | "what" | "picture" | "at">): Promise<void> {
+    run.gate.shut();
+    const said = await new Promise<"yes" | "no" | "always">((answer) => {
+      run.asking = { ...q, where: win.title && win.title !== app.info.name ? `${app.info.name} · ${win.title}` : app.info.name, answer };
+      this.set(run, "needs-you", this.shell.strings.t(`desktop.computerRuns.care.${q.care}`, { app: app.info.name }));
+    });
+    run.asking = null;
+    if (run.ended) throw new RunCallError("ended");
+    this.set(run, "working");
+    run.gate.open();
+    log("computer runs:", q.care, said === "no" ? "refused" : "let go");
+    if (said === "always") this.returns.add(grantKey(run.agent, app.info.id));
+    if (said === "no") throw new RunCallError("declined", "your owner said no to this press: leave it as it is, don't try it another way, and tell them where it stands");
+    app.wrote = null;
+  }
+
+  private async act(run: Run, d: Driver, app: OpenApp, win: AppWindow, call: Act): Promise<unknown> {
     const at = call.op === "click" || call.op === "fill" ? call.target : call.at;
     const named = at ? await this.aim(d, app, win, at) : {};
     // A token carries its window; a point and the keyboard need it said.
     const on = { pid: win.pid, window_id: win.id, ...named, ...(call.front ? { delivery_mode: "foreground" } : null) };
     const types = call.op === "type" || (call.op === "key" && (!call.keys.some((k) => k === "cmd" || k === "ctrl") || call.keys.at(-1) === "v"));
     if (types && !("element_token" in named)) await this.noSecrets(run, d, win);
+    const q = await this.careOf(run, d, app, win, call);
     // The person may have taken it while this was being read.
     await run.gate.pass();
     if (run.ended) throw new RunCallError("ended");
+    if (q) await this.letGo(run, app, win, q);
+    run.front = !!call.front;
+    try {
+      return await this.step(d, win, on, named, call);
+    } finally {
+      run.front = false;
+      if (call.op === "type") app.wrote = (app.wrote ?? "") + call.text;
+      else if (call.op === "fill") app.wrote = call.text || app.wrote;
+      else if (call.op === "key" && call.keys.at(-1) === "v" && call.keys.includes("cmd")) app.wrote ??= "";
+    }
+  }
+
+  private async step(d: Driver, win: AppWindow, on: Record<string, unknown>, named: Record<string, unknown>, call: Act): Promise<unknown> {
     switch (call.op) {
       case "click":
         return readDone(await d.call("click", { ...on, ...(call.button === "right" ? { button: "right" } : null), ...(call.count > 1 ? { count: call.count } : null) }));
@@ -503,4 +682,20 @@ export class ComputerRuns {
         return readDone(await d.call("scroll", { ...on, direction: call.by > 0 ? "down" : "up", amount: Math.abs(call.by) }));
     }
   }
+}
+
+/** The window's picture around a point (its middle, for none), and where in
+ *  that the point is. */
+function crop(pic: { jpeg: Buffer; w: number; h: number } | null, at: { x: number; y: number } | null): Pick<Asking, "picture" | "at"> {
+  if (!pic) return { picture: "", at: null };
+  const img = nativeImage.createFromBuffer(pic.jpeg);
+  const size = img.getSize();
+  if (!size.width || !size.height) return { picture: "", at: null };
+  const url = (i: Electron.NativeImage) => `data:image/jpeg;base64,${i.toJPEG(80).toString("base64")}`;
+  // No place to show (a key): the whole window.
+  if (!at) return { picture: url(img.resize({ width: Math.min(size.width, SHOWN.w) })), at: null };
+  const [w, h] = [Math.min(SHOWN.w, size.width), Math.min(SHOWN.h, size.height)];
+  const x = Math.round(Math.min(size.width - w, Math.max(0, at.x - w / 2)));
+  const y = Math.round(Math.min(size.height - h, Math.max(0, at.y - h / 2)));
+  return { picture: url(img.crop({ x, y, width: w, height: h })), at: { x: (at.x - x) / w, y: (at.y - y) / h } };
 }

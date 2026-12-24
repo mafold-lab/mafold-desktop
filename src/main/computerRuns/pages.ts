@@ -5,7 +5,7 @@
 // refuses and hears (as the shell's own window buttons do, shellLights.ts).
 
 /** The person's hands, from the bar and from the panel. */
-export const COMPUTER_ACTS = ["take", "hand", "stop", "accessibility", "screen", "cancel"] as const;
+export const COMPUTER_ACTS = ["take", "hand", "stop", "yes", "no", "always", "accessibility", "screen", "cancel"] as const;
 export type ComputerAct = (typeof COMPUTER_ACTS)[number];
 
 const SCHEME = "mafold-cu:";
@@ -73,6 +73,54 @@ html,body{overflow:hidden}body{padding:${BAR_MARGIN}px;width:max-content;max-wid
 .bt.p{background:var(--ac);color:var(--on);font-weight:600}.bt:hover{filter:brightness(.93)}.bt:first-of-type{margin-left:5px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}`,
     `<div id="b" class="${s.who}" role="status" aria-label="${esc(s.words)}"><span id="f">${face}</span><span id="w" title="${esc(s.words)}">${bold(s.words, s.bold)}</span>${act}<a class="bt" role="button" href="${SCHEME}stop">${esc(s.stop)}</a></div>`,
+  );
+}
+
+/** The question before a press that sends, pays or deletes. */
+export interface CareState {
+  name: string;
+  image: string;
+  accent: string;
+  onAccent: string;
+  title: string;
+  /** The app, and the window in it. */
+  where: string;
+  /** What was written, or what is pressed. */
+  what: string;
+  /** The window's picture around the press, and where in it the press lands
+   *  (0–1); none for a key. */
+  picture: string;
+  at: { x: number; y: number } | null;
+  no: string;
+  yes: string;
+  /** "Always, in this app": for Return only. */
+  always: string;
+}
+
+export const CARE_WIDTH = 300;
+
+/** The question, in the bar's place: what goes out, from where, with the
+ *  window as it is, and the two answers. */
+export function carePage(s: CareState): string {
+  const face = /^https:\/\//.test(s.image) ? `<img src="${esc(s.image)}" alt="" draggable="false">` : `<i>${esc([...s.name][0]?.toUpperCase() ?? "")}</i>`;
+  const pct = (n: number) => `${(Math.min(1, Math.max(0, n)) * 100).toFixed(1)}%`;
+  const pic = /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(s.picture)
+    ? `<div id="p"><img src="${s.picture}" alt="" draggable="false">${s.at ? `<u style="left:${pct(s.at.x)};top:${pct(s.at.y)}"></u>` : ""}</div>`
+    : "";
+  return page(
+    s.title,
+    `:root{--ac:${colour(s.accent, "#2ea06b")};--on:${colour(s.onAccent, "#ffffff")}}
+html,body{overflow:hidden}body{padding:${BAR_MARGIN}px;width:${CARE_WIDTH + 2 * BAR_MARGIN}px}
+#b{border-radius:18px;padding:12px;background:var(--pn);box-shadow:0 4px 14px rgba(0,0,0,.26),0 0 0 .5px var(--line)}
+#h{display:flex;align-items:center;gap:8px;font-weight:600}
+#h img,#h i{width:22px;height:22px;flex:none;border-radius:50%;object-fit:cover;display:grid;place-items:center;background:var(--ac);color:var(--on);font:600 12px/1 -apple-system,system-ui,sans-serif}
+#q{margin:10px 0;padding:8px 10px;border-radius:10px;background:var(--fill)}#q small{display:block;font-size:12px;color:var(--mt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#q p{margin:0;max-height:90px;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+#p{position:relative;margin-top:8px;border-radius:7px;overflow:hidden;line-height:0;box-shadow:0 0 0 .5px var(--line)}#p img{width:100%;display:block}
+#p u{position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;border:2.5px solid var(--ac);box-shadow:0 0 0 2px #fff,inset 0 0 0 1.5px #fff}
+#a{display:flex;flex-wrap:wrap;gap:8px}.bt{flex:1 1 auto;min-width:110px;height:32px;line-height:32px;padding:0 12px;border-radius:16px;text-align:center;background:var(--fill);font-weight:500;white-space:nowrap}
+.bt.p{background:var(--ac);color:var(--on);font-weight:600}.bt:hover{filter:brightness(.93)}.bt.w{flex-basis:100%}`,
+    `<div id="b" role="dialog" aria-label="${esc(s.title)}"><div id="h">${face}<span>${esc(s.title)}</span></div><div id="q"><small>${esc(s.where)}</small>${s.what ? `<p>${esc(s.what)}</p>` : ""}${pic}</div><div id="a"><a class="bt" role="button" href="${SCHEME}no">${esc(s.no)}</a><a class="bt p" role="button" href="${SCHEME}yes">${esc(s.yes)}</a>${s.always ? `<a class="bt w" role="button" href="${SCHEME}always">${esc(s.always)}</a>` : ""}</div></div>`,
   );
 }
 

@@ -30,9 +30,11 @@ await build({ ...common, entryPoints: ["src/preload/runner.ts"], outfile: "dist/
 // `--js`: the JavaScript alone, for a `desktop.js@` revision (scripts/pack-js.mjs).
 if (process.argv.includes("--js")) process.exit(0);
 
-// The window's own corners (windowCorners.ts).
+// The window's own corners (windowCorners.ts), and what a computer run needs of
+// macOS (computerRuns/hands.ts).
 if (process.platform === "win32") await import("./build-window-shape.mjs");
 if (process.platform === "darwin") {
   const here = dirname(fileURLToPath(import.meta.url));
   execFileSync("bash", [join(here, "build-window-cut.sh")], { stdio: "inherit" });
+  execFileSync("bash", [join(here, "build-hands.sh")], { stdio: "inherit" });
 }

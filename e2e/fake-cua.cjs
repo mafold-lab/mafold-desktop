@@ -13,6 +13,7 @@ const home = process.env.CUA_DRIVER_RS_HOME;
 const calls = join(home, "calls.jsonl");
 const JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z";
 let typed = "";
+let opened = false;
 let snap = 0;
 
 const ok = (data, content = [{ type: "text", text: "ok" }]) => ({ ok: true, result: { content, structuredContent: data } });
@@ -30,10 +31,15 @@ function answer(name, a) {
           { name: "Notepad", bundle_id: "org.example.Notepad", running: true, pid: 4242 },
           { name: "Terminal", bundle_id: "com.apple.Terminal", running: true, pid: 4343 },
           { name: "1Password", bundle_id: "com.1password.1password", running: true, pid: 4444 },
+          { name: "Sketcher", bundle_id: "org.example.Sketcher", running: opened, pid: opened ? 4545 : 0 },
           { name: "launchd", bundle_id: null, running: true, pid: 1 },
         ],
       });
     case "launch_app":
+      if (a.bundle_id === "org.example.Sketcher") {
+        opened = true;
+        return ok({ pid: 4545, bundle_id: a.bundle_id, windows: [{ ...WINDOW, pid: 4545 }] });
+      }
       return ok({ pid: a.bundle_id === "com.apple.Terminal" ? 4343 : 4242, bundle_id: a.bundle_id, windows: [WINDOW] });
     case "list_windows":
       return ok({ windows: [{ ...WINDOW, pid: a.pid }, { ...WINDOW, window_id: 78, bounds: { x: 0, y: 0, width: 1, height: 1 } }] });
@@ -48,12 +54,16 @@ function answer(name, a) {
         snap += 1;
         const token = (i) => `s${String(snap).padStart(8, "0")}:${i}`;
         const secret = existsSync(join(home, "password-window"));
-        data.elements = [
+        const elements = [
           { element_index: 0, element_token: token(0), role: "AXTextArea", label: typed || "Body", title: "Body", value: typed },
-          { element_index: 1, element_token: token(1), role: "AXButton", label: "Save" },
+          { element_index: 1, element_token: token(1), role: "AXButton", label: "Save", frame: { x: 20, y: 50, w: 60, h: 20 } },
+          { element_index: 3, element_token: token(3), role: "AXButton", label: "Send", frame: { x: 330, y: 300, w: 60, h: 30 } },
           ...(secret ? [{ element_index: 2, element_token: token(2), role: "AXTextField", subrole: "AXSecureTextField", label: "hunter2", title: "Password", value: "hunter2" }] : []),
         ];
-        data.tree_markdown = `- [0] AXTextArea "Body" = "${typed}"\n- [1] AXButton "Save"${secret ? '\n- [2] AXSecureTextField "Password" = "hunter2"' : ""}`;
+        // As the real one: the text alone, unless the call asks for the list.
+        const format = a.tree_format ?? "markdown";
+        if (format !== "markdown") data.elements = existsSync(join(home, "nameless")) ? [] : elements;
+        if (format !== "elements") data.tree_markdown = `- [0] AXTextArea "Body" = "${typed}"\n- [1] AXButton "Save"\n- [3] AXButton "Send"${secret ? '\n- [2] AXTextField "Password" = "hunter2"' : ""}`;
       }
       return ok(data, content);
     }

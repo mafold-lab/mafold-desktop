@@ -6,7 +6,7 @@
 import { BrowserWindow, screen, type BrowserWindowConstructorOptions } from "electron";
 
 import { log } from "../log";
-import { ACCESS_SIZE, accessPage, BAR_HEIGHT, BAR_MARGIN, BAR_MAX, barPage, readComputerAct, type AccessState, type BarState, type ComputerAct } from "./pages";
+import { ACCESS_SIZE, accessPage, BAR_HEIGHT, BAR_MARGIN, BAR_MAX, barPage, carePage, readComputerAct, type AccessState, type BarState, type CareState, type ComputerAct } from "./pages";
 
 /** A window of the shell's own: its document runs no script (its policy), its
  *  presses are navigations heard here, and it goes nowhere else. */
@@ -66,7 +66,8 @@ class Shown {
 }
 
 /** The bar (ops 12-24: at the top of the screen, in sight even when the
- *  agent's window is covered). As wide as its words. */
+ *  agent's window is covered), as wide as its words; and in its place the
+ *  question before a press that sends, pays or deletes. */
 export class Bar {
   private readonly shown: Shown;
 
@@ -95,11 +96,12 @@ export class Bar {
         return win;
       },
       async (win) => {
-        const wide = Number(await win.webContents.executeJavaScript("document.body.getBoundingClientRect().width"));
+        const [wide, tall] = (await win.webContents.executeJavaScript("(async () => { await Promise.all([...document.images].map((i) => i.src.startsWith('data:') && i.decode().catch(() => {}))); const r = document.getElementById('b').getBoundingClientRect(); return [r.width, r.height]; })()")) as [number, number];
         if (win.isDestroyed()) return;
         const area = screen.getPrimaryDisplay().workArea;
-        const width = Math.min(BAR_MAX, Math.max(160, Math.ceil(wide) || 0));
-        win.setBounds({ x: Math.round(area.x + (area.width - width) / 2), y: area.y + 8 - BAR_MARGIN, width, height: BAR_HEIGHT + 2 * BAR_MARGIN });
+        const width = Math.min(BAR_MAX, Math.max(160, Math.ceil(wide) + 2 * BAR_MARGIN || 0));
+        const height = Math.min(area.height, (Math.ceil(tall) || BAR_HEIGHT) + 2 * BAR_MARGIN);
+        win.setBounds({ x: Math.round(area.x + (area.width - width) / 2), y: area.y + 8 - BAR_MARGIN, width, height });
         if (!win.isVisible()) win.showInactive();
       },
     );
@@ -107,6 +109,10 @@ export class Bar {
 
   show(state: BarState): void {
     this.shown.draw(barPage(state));
+  }
+
+  ask(state: CareState): void {
+    this.shown.draw(carePage(state));
   }
 
   close(): void {

@@ -13,12 +13,13 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../src/main/log", () => ({ log: () => {} }));
 
 import { readOutcome, syntaxError } from "../src/main/browserRuns/plan";
+import { careOfKeys, careOfName, careOfPress, middleOf, thingAt, typesReturn } from "../src/main/computerRuns/care";
 import { Driver } from "../src/main/computerRuns/driver";
-import { accessPage, barPage, readComputerAct, type BarState } from "../src/main/computerRuns/pages";
-import { appRule, byWords, computerCallHelp, computerNamesToo, pickApp, pickWindow, readAnswer, readApps, readComputerCall, readDone, readKeys, readLook, readWindows, wrapComputerProgram } from "../src/main/computerRuns/plan";
+import { accessPage, barPage, carePage, readComputerAct, type BarState, type CareState } from "../src/main/computerRuns/pages";
+import { appRule, byWords, computerCallHelp, computerNamesToo, pickApp, hasWindow, pickWindow, readAnswer, readApps, readComputerCall, readDone, readKeys, readLook, readWindows, wrapComputerProgram } from "../src/main/computerRuns/plan";
 import { readRunFace } from "../src/main/validate";
 
-const app = (name: string, id: string, running = false) => ({ name, id, running });
+const app = (name: string, id: string, running = false, pid = 0) => ({ name, id, running, pid });
 
 describe("which apps", () => {
   it("never lends the passwords, the system's questions or Mafold itself", () => {
@@ -41,7 +42,7 @@ describe("which apps", () => {
     expect(() => pickApp(apps, "ghost")).toThrow(/no app here/);
   });
   it("reads the driver's list: one row an id, those with one", () => {
-    expect(readApps({ apps: [{ name: "A", bundle_id: "a.a", running: false }, { name: "A", bundle_id: "a.a", running: true }, { name: "kernel", bundle_id: null }, 4] })).toEqual([app("A", "a.a", true)]);
+    expect(readApps({ apps: [{ name: "A", bundle_id: "a.a", running: false }, { name: "A", bundle_id: "a.a", running: true, pid: 7 }, { name: "kernel", bundle_id: null }, 4] })).toEqual([app("A", "a.a", true, 7)]);
     expect(readApps(null)).toEqual([]);
   });
 });
@@ -88,6 +89,15 @@ describe("the driver's answers", () => {
     expect(pickWindow(got, 1, "A").id).toBe(1);
     expect(() => pickWindow(got, 99, "A")).toThrow(/no window 99/);
     expect(() => pickWindow([], undefined, "A")).toThrow(/no window open/);
+    // Open: on the screen, or on another desktop of theirs. Closed ones stay in the list, hidden.
+    expect(hasWindow(readWindows({ windows: [w(1, 1, 500)] }))).toBe(true);
+    expect(hasWindow(readWindows({ windows: [{ ...w(1, 1, 500, false), on_current_space: false }] }))).toBe(true);
+    expect(hasWindow(readWindows({ windows: [w(1, 1, 500, false)] }))).toBe(false);
+    // A strip floating in front isn't the window meant; named, or alone, it is.
+    const strip = readWindows({ windows: [{ ...w(6, 99, 240), bounds: { x: 0, y: 0, width: 240, height: 51 } }, w(7, 5, 500), w(8, 4, 500, false)] });
+    expect(pickWindow(strip, undefined, "A").id).toBe(7);
+    expect(pickWindow(strip, 6, "A").id).toBe(6);
+    expect(pickWindow(strip.filter((x) => x.id !== 7), undefined, "A").id).toBe(6);
   });
   it("never lets a password out of a look", () => {
     const { look, refs } = readLook(
@@ -97,7 +107,8 @@ describe("the driver's answers", () => {
           { element_index: 3, element_token: "s1:3", role: "AXTextField", subrole: "AXSecureTextField", label: "hunter2", title: "Password", value: "hunter2" },
           { element_index: 4, element_token: "s1:4", role: "AXSecureTextField", label: "hunter2", value: "hunter2" },
         ],
-        tree_markdown: '- [0] AXButton "Sign in"\n- [3] AXSecureTextField "Password" = "hunter2"\n- [4] AXSecureTextField = "hunter2"',
+        // The driver's rows name the role alone: a password field's is a plain text field's.
+        tree_markdown: '- [0] AXButton "Sign in"\n  - [3] AXTextField "Password" = "hunter2" [actions=[confirm]]\n- [4] AXTextField = "hunter2"\n- AXSecureTextField = "hunter2"',
         screenshot_width: 800,
         screenshot_height: 600,
       },
@@ -107,11 +118,12 @@ describe("the driver's answers", () => {
     expect(refs.get("e3")).toMatchObject({ secret: true, name: "Password" });
     expect(look.items[1]).toEqual({ ref: "e3", role: "password field", name: "Password" });
     expect(look.text).toContain('- [e0] AXButton "Sign in"');
+    expect(look.text).toContain('  - [e3] password field "Password"');
     expect(look.note).toMatch(/app\.shot\(\)/);
     expect([look.w, look.h]).toEqual([800, 600]);
   });
   it("finds a thing by its words, one only", () => {
-    const refs = new Map([["e1", { token: "a", secret: false, name: "Send" }], ["e2", { token: "b", secret: false, name: "Send later" }], ["e3", { token: "c", secret: false, name: "Later today" }]]);
+    const refs = new Map([["e1", { token: "a", secret: false, name: "Send", role: "button" }], ["e2", { token: "b", secret: false, name: "Send later", role: "button" }], ["e3", { token: "c", secret: false, name: "Later today", role: "button" }]]);
     expect(byWords(refs, "send").token).toBe("a");
     expect(() => byWords(refs, "later")).toThrow(/2 things.*e2.*e3/);
     expect(() => byWords(refs, "nope")).toThrow(/nothing/);
@@ -189,6 +201,41 @@ describe.skipIf(process.platform === "win32")("the driver's process", () => {
   });
 });
 
+describe("what the person is asked before", () => {
+  it("knows a button that sends, pays or deletes by its first word", () => {
+    for (const n of ["Send", "send now", "Send Message", "Save and Send", "Submit", "Post", "发送", "发送(S)", "发送 (Enter)", "發送", "傳送", "发表", "确认发送", "送信", "Senden"]) expect(careOfName(n), n).toBe("send");
+    for (const n of ["Pay", "Pay $12.00", "Buy Now", "Place your order", "Confirm payment", "立即支付", "付款", "转账", "确认支付"]) expect(careOfName(n), n).toBe("pay");
+    for (const n of ["Delete", "Delete Note", "Move to Trash", "Don’t Save", "删除", "确认删除", "清空聊天记录", "移到废纸篓", "Remove…"]) expect(careOfName(n), n).toBe("delete");
+  });
+  it("leaves the rest alone: a chat, a list, a message that has the word", () => {
+    for (const n of ["", "File Transfer", "文件传输助手", "Sender", "Sent", "已发送", "Don't send", "不发送", "订阅号", "Payments", "Search", "Save", "Paste", "Postpone", "删除线文字样式的说明在这里可以看到吗", "Send me the file when you have a minute, I am at the office", "Undelete"]) expect(careOfName(n), n).toBeNull();
+  });
+  it("knows the keys that do", () => {
+    const by = (k: string) => careOfKeys(readKeys(k)!);
+    for (const k of ["Enter", "cmd+Enter", "ctrl+Enter", "cmd+shift+Enter", "Space"]) expect(by(k), k).toBe("return");
+    for (const k of ["shift+Enter", "option+Enter", "Tab", "cmd+s", "a", "Backspace", "cmd+d", "Escape"]) expect(by(k), k).toBeNull();
+    expect(by("cmd+Backspace")).toBe("delete");
+    expect(by("cmd+shift+d")).toBe("send");
+    expect([typesReturn("1111"), typesReturn("a\nb")]).toEqual([false, true]);
+  });
+  const win = { id: 1, pid: 1, title: "", x: 100, y: 50, w: 400, h: 300, shown: true, away: false, z: 1 };
+  const ref = (name: string, role: string, x: number, y: number, w: number, h: number) => ({ token: name, secret: false, name, role, frame: { x, y, w, h } });
+  it("finds what a point is on, and never what holds it", () => {
+    const refs = [ref("Send me", "group", 100, 50, 400, 300), ref("Row", "cell", 100, 300, 400, 40), ref("Send", "button", 420, 310, 60, 20)];
+    const pic = { w: 800, h: 600 };
+    expect(thingAt(refs, win, pic, 700, 540)?.name).toBe("Send");
+    expect(thingAt(refs, win, pic, 20, 540)?.name).toBe("Row");
+    expect(thingAt(refs, win, pic, 20, 20)).toBeNull();
+    expect(middleOf(refs[2], win, pic)).toEqual({ x: 700, y: 540 });
+  });
+  it("asks about a press nobody can read only once something was written", () => {
+    expect(careOfPress([null, ""], false)).toBeNull();
+    expect(careOfPress([null, ""], true)).toBe("press");
+    expect(careOfPress(["", "File Transfer"], true)).toBeNull();
+    expect(careOfPress(["Row", "发送"], false)).toBe("send");
+  });
+});
+
 describe("the bar and the panel", () => {
   const doc = (url: string) => decodeURIComponent(url.slice(url.indexOf(",") + 1));
   const bar: BarState = { name: "claude-code", bold: "claude-code", image: "", accent: "", onAccent: "", who: "agent", words: "claude-code in WeChat", take: "Take over", hand: "Hand back", stop: "Stop" };
@@ -198,6 +245,15 @@ describe("the bar and the panel", () => {
     const evil = doc(barPage({ ...bar, name: "<img src=x>", bold: "<img src=x>", words: "<img src=x> in A", image: 'https://a/"><script>', accent: "red;}" }));
     expect(evil).not.toMatch(/<img src=x>|<script>|red;\}/);
     expect(doc(barPage({ ...bar, image: "http://a/b.png" }))).not.toContain("<img");
+  });
+  it("asks with what goes out, and nothing it holds can add to it", () => {
+    const care: CareState = { name: "C", image: "", accent: "", onAccent: "", title: "Send this?", where: "WeChat · File Transfer", what: "1111", picture: "data:image/jpeg;base64,/9j/", at: { x: 0.5, y: 2 }, no: "Don't send", yes: "Send", always: "" };
+    const d = doc(carePage(care));
+    expect(d).toMatch(/WeChat · File Transfer.*1111.*left:50\.0%;top:100\.0%.*mafold-cu:no.*mafold-cu:yes/s);
+    expect(d).not.toContain("mafold-cu:always");
+    expect(doc(carePage({ ...care, always: "Always" }))).toContain("mafold-cu:always");
+    const evil = doc(carePage({ ...care, what: '<a href="mafold-cu:yes">', where: "<b>", picture: 'data:image/svg+xml;base64,"><script>' }));
+    expect(evil).not.toMatch(/<a href="mafold-cu:yes">|<script>|svg/);
   });
   it("hears only its own presses", () => {
     expect(readComputerAct("mafold-cu:stop")).toBe("stop");

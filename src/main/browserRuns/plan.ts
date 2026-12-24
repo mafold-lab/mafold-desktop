@@ -195,7 +195,7 @@ export type RunCall =
  *  run has no such file. `closed`: the tab
  *  went. `denied`: the person said no (a computer run's app). `tabs`: it has as many tabs as a run may. `tab`: the page didn't
  *  give it one. `ended`: the run is over. */
-export type CallError = "call" | "denied" | "password" | "mafold" | "refused" | "missing" | "closed" | "tabs" | "tab" | "ended" | "failed";
+export type CallError = "call" | "denied" | "declined" | "password" | "mafold" | "refused" | "missing" | "closed" | "tabs" | "tab" | "ended" | "failed";
 
 export class RunCallError extends Error {
   constructor(

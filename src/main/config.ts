@@ -26,6 +26,8 @@ export interface ShellConfig {
     mafoldHome?: string;
     cli?: string;
     cua?: string;
+    /** A stand-in for native/hands.m (e2e/fake-hands.cjs). */
+    hands?: string;
     confirm?: "yes" | "no";
     saveAs?: string;
   } | null;
@@ -71,6 +73,7 @@ export function resolveConfig(env: Record<string, string | undefined>, packaged:
           mafoldHome: env.MAFOLD_DESKTOP_MAFOLD_HOME,
           cli: env.MAFOLD_DESKTOP_CLI,
           cua: env.MAFOLD_DESKTOP_CUA,
+          hands: env.MAFOLD_DESKTOP_HANDS,
           confirm,
           saveAs: env.MAFOLD_DESKTOP_TEST_SAVE_AS,
         }

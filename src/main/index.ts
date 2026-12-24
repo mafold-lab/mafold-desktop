@@ -44,6 +44,7 @@ import { closeTabOnKey, guardSites } from "./sites";
 import { SavedFiles } from "./savedFiles";
 import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
 import { ComputerRuns, computerRunsConfirm } from "./computerRuns";
+import { loadHands } from "./computerRuns/hands";
 import { createTray, refreshTray, trayLabels } from "./tray";
 import { initUpdater } from "./updater";
 import { createMainWindow, saveWindowState } from "./window";
@@ -162,10 +163,12 @@ if (!app.requestSingleInstanceLock()) {
     // every run stops when it stops, or the app quits.
     s.browserRuns = new BrowserRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), windows: os === "windows", confirm: browserRunsConfirm(s) });
     // An agent's program in the person's own apps (cap `computer-runs`): only
-    // in a binary that came with its driver, so an older one running this
-    // JavaScript (`desktop.js@`) doesn't offer it.
+    // in a binary that came with its driver, and with what tells the person's
+    // hands from the agent's, so an older one running this JavaScript
+    // (`desktop.js@`) doesn't offer it.
     const cua = cfg.test?.cua ?? resourcePath("bin", `${process.platform}-${process.arch}`, "cua-driver");
-    if (os !== "windows" && existsSync(cua)) s.computerRuns = new ComputerRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), exe: cua, confirm: computerRunsConfirm(s) });
+    const hands = os !== "windows" && existsSync(cua) ? loadHands(cfg.test?.hands) : null;
+    if (hands) s.computerRuns = new ComputerRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), exe: cua, hands, confirm: computerRunsConfirm(s) });
     else leaveOut("computer-runs");
     s.onSubscribe((name) => {
       if (name === "browser-runs") s.browserRuns?.listen();

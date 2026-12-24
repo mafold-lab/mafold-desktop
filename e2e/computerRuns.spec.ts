@@ -40,7 +40,7 @@ const mark = (name: string) => {
 };
 
 async function open(confirm: "yes" | "no" = "yes", more: Record<string, string> = {}): Promise<void> {
-  l = await launch(origins.web, origins.api, { MAFOLD_DESKTOP_TEST_CONFIRM: confirm, MAFOLD_DESKTOP_CUA: join(__dirname, "fake-cua.cjs"), ...more });
+  l = await launch(origins.web, origins.api, { MAFOLD_DESKTOP_TEST_CONFIRM: confirm, MAFOLD_DESKTOP_CUA: join(__dirname, "fake-cua.cjs"), MAFOLD_DESKTOP_HANDS: join(__dirname, "fake-hands.cjs"), ...more });
   await l.page.waitForSelector("#h");
 }
 
@@ -117,15 +117,16 @@ test("a program works in an app: looks, types, presses, takes a picture", async 
   expect(await done(c)).toMatchObject({
     ok: true,
     value: {
-      uses: ["Notepad:yes", "Terminal:look", "1Password:no"],
-      before: ["e0 text area Body", "e1 button Save"],
+      uses: ["Notepad:yes", "Terminal:look", "1Password:no", "Sketcher:yes"],
+      before: ["e0 text area Body", "e1 button Save", "e3 button Send"],
       typed: { done: "confirmed" },
       pic: { name: "draft", window: 77, w: 800, h: 600 },
       body: "1111",
     },
   });
   expect(c.lines.find((x) => x.ev === "shot")).toMatchObject({ name: "draft", jpeg: expect.stringMatching(/^\/9j\//) });
-  expect(did("launch_app")).toMatchObject([{ bundle_id: "org.example.Notepad" }]);
+  // It has a window open: worked in as it is, not launched again.
+  expect(did("launch_app")).toHaveLength(0);
   expect(did("type_text")).toMatchObject([{ text: "1111", element_token: "s00000001:0", window_id: 77 }]);
   expect(did("click")).toMatchObject([{ element_token: "s00000001:1" }]);
   expect(did("hotkey")).toMatchObject([{ keys: ["cmd", "s"] }]);
@@ -158,6 +159,126 @@ test("Take over holds the program, Hand back lets it go on, Stop ends it before 
   const ended = did("click").length;
   await new Promise((r) => setTimeout(r, 400));
   expect(did("click").length).toBe(ended);
+});
+
+/** The person's hand on the app with this pid (native/hands.m's stand-in). */
+const hand = (kind: string, pid: number, esc = false) =>
+  l.app.evaluate((_e, [k, p, x]) => (globalThis as unknown as { __hand?: (k: string, p: number, e: boolean) => void }).__hand?.(k as string, p as number, x as boolean), [kind, pid, esc] as const);
+
+test("the person's hands on the app are Take over; on another app, nothing; Escape twice is Stop", async () => {
+  await open();
+  await listen();
+  const c = await knock();
+  start(c, `const app = await computer.open("Notepad"); for (let i = 0; i < 400; i++) { await app.click("Save"); await sleep(40); } return "all";`);
+  await expect.poll(() => did("click").length, { timeout: 15_000 }).toBeGreaterThan(1);
+  await hand("press", 999);
+  await hand("key", 999, true);
+  await hand("key", 999, true);
+  const was = did("click").length;
+  await expect.poll(() => did("click").length).toBeGreaterThan(was + 1);
+  expect(await barSays()).toBe("Claude Code in Notepad");
+  await hand("press", 4242);
+  await expect.poll(barSays).toBe("You have Notepad. Claude Code is waiting");
+  await new Promise((r) => setTimeout(r, 200));
+  const held = did("click").length;
+  await new Promise((r) => setTimeout(r, 400));
+  expect(did("click").length).toBe(held);
+  await press("hand");
+  await expect.poll(() => did("click").length).toBeGreaterThan(held);
+  await hand("key", 4242, true);
+  await hand("key", 4242, true);
+  expect(await done(c)).toMatchObject({ ok: false, error: "stopped" });
+});
+
+/** The question in the bar's place: its words, once it is up. */
+const question = () => l.app.windows().find((w) => decodeURIComponent(w.url()).includes("mafold-cu:yes"));
+const asks = async () => (await question()?.locator("#b").innerText().catch(() => "")) ?? "";
+const answer = async (act: "yes" | "no" | "always") => {
+  await question()!.evaluate((a) => document.querySelector<HTMLAnchorElement>(`a[href="mafold-cu:${a}"]`)!.click(), act).catch(() => {});
+};
+
+test("a press that sends waits for a yes, each time: by its name, by the words in the picture, by Return", async () => {
+  await open();
+  await listen();
+  const c = await knock();
+  start(
+    c,
+    `const out = []; const t = async (f) => { try { await f(); out.push("did"); } catch (e) { out.push(e.code); } };
+     const app = await computer.open("Notepad");
+     await app.type("1111", { at: "Body" });
+     await t(() => app.click("Send"));
+     await t(() => app.click("Send"));
+     await app.shot();
+     await t(() => app.click({ x: 700, y: 550 }));
+     await t(() => app.key("Enter"));
+     await t(() => app.type("a\\nb"));
+     await app.click({ x: 60, y: 40 });
+     return out;`,
+  );
+  await expect.poll(asks, { timeout: 15_000 }).toContain("Send this?");
+  expect(await asks()).toContain("Notepad · Untitled");
+  expect(await asks()).toContain("1111");
+  // Nothing went before the answer, and their hands on the app don't take it now.
+  expect(did("click")).toHaveLength(0);
+  await hand("press", 4242);
+  await answer("no");
+  await expect.poll(async () => did("click").length + ((await asks()) ? 1 : 0)).toBe(1);
+  await expect.poll(asks).toContain("Send this?");
+  await answer("yes");
+  await expect.poll(() => did("click").length).toBe(1);
+  // The window's own words for the point: its Send again.
+  await expect.poll(asks).toContain("Send this?");
+  expect(did("click")).toHaveLength(1);
+  await answer("no");
+  await expect.poll(asks).toContain("Press Return in Notepad?");
+  expect(did("press_key")).toHaveLength(0);
+  await answer("always");
+  // The new line in what is typed is let too, and the click on "Save" is nobody's business.
+  expect(await done(c)).toMatchObject({ ok: true, value: ["declined", "did", "declined", "did", "did"] });
+  expect(did("press_key")).toHaveLength(1);
+});
+
+test("an app that names nothing: the picture's words decide, and none after writing asks", async () => {
+  await open();
+  mark("nameless");
+  await listen();
+  const c = await knock();
+  const words = (w: string) => l.app.evaluate((_e, x) => void ((globalThis as unknown as { __words: string }).__words = x), w);
+  await words("File Transfer");
+  start(
+    c,
+    `const app = await computer.open("Notepad"); await app.shot();
+     await app.click({ x: 100, y: 100 });
+     await app.type("1111");
+     await app.click({ x: 100, y: 100 });
+     console.log("next"); await sleep(1500);
+     const no = await app.click({ x: 700, y: 550 }).catch((e) => e.code);
+     console.log("last"); await sleep(1500);
+     await app.click({ x: 700, y: 550 });
+     return no;`,
+  );
+  const logged = (t: string) => c.lines.some((x) => x.ev === "log" && x.text === t);
+  await expect.poll(() => logged("next"), { timeout: 15_000 }).toBe(true);
+  expect(did("click")).toHaveLength(2);
+  await words("发送(S)");
+  await expect.poll(asks).toContain("Send this?");
+  await answer("no");
+  await expect.poll(() => logged("last")).toBe(true);
+  await words("");
+  await expect.poll(asks).toContain("Press this in Notepad?");
+  expect(did("click")).toHaveLength(2);
+  await answer("yes");
+  expect(await done(c)).toMatchObject({ ok: true, value: "declined" });
+  expect(did("click")).toHaveLength(3);
+});
+
+test("an app that isn't running is launched, once", async () => {
+  await open();
+  await listen();
+  const c = await knock();
+  start(c, `const a = await computer.open("Sketcher"); await computer.open("Sketcher"); return (await a.windows()).length;`);
+  expect(await done(c)).toMatchObject({ ok: true, value: 1 });
+  expect(did("launch_app")).toMatchObject([{ bundle_id: "org.example.Sketcher" }]);
 });
 
 test("computer.ask hands the app over with its reason", async () => {
