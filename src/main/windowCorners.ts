@@ -283,16 +283,24 @@ function shapeWindow(win: BaseWindow, native: WindowsNative, dir: string, versio
   // goes on saying it is not in it: nothing would leave it again. Asked for it
   // twice (the window's, then a clip's), it forgets the size to go back to.
   let full = false;
-  let before: Rectangle | null = null;
+  let before: { bounds: Rectangle; zoomed: boolean } | null = null;
   win.prependListener("enter-full-screen", () => {
-    if (!full) before = win.isMaximized() ? null : win.getBounds();
+    if (!full) before = { bounds: win.getNormalBounds(), zoomed: win.isMaximized() };
     full = true;
+    // Told before Electron gives it that size, which Windows keeps a maximized
+    // window from taking, and remembers as the one to go back to.
+    if (before?.zoomed) native.zoom(handle(), -1);
   });
   win.prependListener("leave-full-screen", () => {
     full = false;
     const back = before;
     before = null;
-    if (back) setImmediate(() => !win.isDestroyed() && !full && win.setBounds(back));
+    if (!back) return;
+    setImmediate(() => {
+      if (win.isDestroyed() || full) return;
+      win.setBounds(back.bounds);
+      if (back.zoomed) win.maximize();
+    });
   });
   win.isFullScreen = () => full;
   // Chromium resizes a frameless window by the 5 px inside its edges, and the

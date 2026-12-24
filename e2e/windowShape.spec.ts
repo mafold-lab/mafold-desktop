@@ -20,11 +20,16 @@ const PAGE = [0xee, 0xee, 0xee];
 const BACK = 0x7f;
 
 /** A flat grey over the desktop, another program's: a second window of the
- *  app's own would be the one the shell's lookups call the first. */
+ *  app's own would be the one the shell's lookups call the first. In front
+ *  first, it lets any other program go there, which Windows leaves to it alone,
+ *  and shuts the dialogs a runner opens about its paging file. */
 const BACKDROP = `Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $f = New-Object System.Windows.Forms.Form
 $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.WindowState = 'Maximized'
 $f.BackColor = [System.Drawing.Color]::FromArgb(${BACK}, ${BACK}, ${BACK})
+Add-Type -Namespace B -Name W -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string c, string t); [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l); [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);'
+$t = New-Object System.Windows.Forms.Timer
+$t.Interval = 300; $t.Add_Tick({ [void][B.W]::AllowSetForegroundWindow(-1); foreach ($n in 'System Properties', 'Performance Options', 'Virtual Memory') { $h = [B.W]::FindWindowW('#32770', $n); if ($h -ne [System.IntPtr]::Zero) { [void][B.W]::PostMessageW($h, 0x10, [System.IntPtr]::Zero, [System.IntPtr]::Zero) } } }); $t.Start()
 $f.Add_Shown({ [Console]::Out.WriteLine('up') })
 [System.Windows.Forms.Application]::Run($f)`;
 
@@ -45,8 +50,9 @@ test.afterAll(async () => {
   backdrop?.kill();
   await origins.close();
 });
-test.beforeEach(async () => {
-  l = await launch(origins.web, origins.api);
+/** The window up at 700×500, its page one flat colour that drags. */
+async function open(args: string[] = []) {
+  l = await launch(origins.web, origins.api, {}, args);
   await l.page.waitForSelector("#h");
   await l.page.evaluate(() => (window as unknown as { mafoldHost: { setWindowLayout(x: string): void } }).mafoldHost.setWindowLayout("wide"));
   await l.page.evaluate(() => {
@@ -54,8 +60,22 @@ test.beforeEach(async () => {
     document.documentElement.style.background = document.body.style.background = "#eee";
     document.body.style.cssText += ";margin:0;height:100vh;-webkit-app-region:drag";
   });
-  await expect.poll(async () => (await place(l.app, 700, 500, 80)).bounds.width).toBe(700);
-});
+  // In front of the grey, or on Server 2022 every press below meets that. Where
+  // Win+D or Win+M left neither in front, a press gives the grey its say again.
+  await expect
+    .poll(async () => {
+      const g = await place(l.app, 700, 500, 80);
+      const [x, y] = [g.bounds.x + 350, g.bounds.y + 250];
+      const met = await under(x, y, g.scale);
+      if (!met.startsWith("Chrome_")) {
+        await real(["click", x, y], g);
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      return `${g.bounds.width} ${met}`;
+    }, { timeout: 20_000 })
+    .toMatch(/^700 Chrome_/);
+}
+test.beforeEach(() => open());
 test.afterEach(async () => {
   await l.app.close();
 });
@@ -180,6 +200,9 @@ test("Win+Left snaps it: square on half the screen, round again after", async ()
   await expect.poll(async () => (await bounds()).height).toBeGreaterThanOrEqual(g.area.height - 1);
   expect(Math.abs((await bounds()).width - g.area.width / 2)).toBeLessThanOrEqual(2);
   await expectSquare("snapped");
+  // Windows offers the other half to another window, over everything, until told no.
+  const no = `Add-Type -Namespace K -Name B -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; [K.B]::keybd_event(0x1B,0,0,[System.UIntPtr]::Zero); [K.B]::keybd_event(0x1B,0,2,[System.UIntPtr]::Zero)`;
+  expect((await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", no])).code).toBe(0);
   await place(l.app, 700, 500, 80);
   await expectRound("unsnapped");
 });
@@ -191,6 +214,43 @@ test("full screen is square and whole", async () => {
   await l.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].setFullScreen(false));
   await expect.poll(async () => (await bounds()).width).toBe(700);
   await expectRound("out of full screen");
+});
+
+test("full screen from maximized covers the screen, and gives back the maximized window and the size under it", async () => {
+  const g = await geometry(l.app);
+  const full = (on: boolean) => l.app.evaluate(({ BaseWindow }, on) => BaseWindow.getAllWindows()[0].setFullScreen(on), on);
+  await green();
+  await expect.poll(() => zoomed(l.app)).toBe(true);
+  for (const time of ["once", "twice"]) {
+    await full(true);
+    const screen = await l.app.evaluate(({ screen }) => screen.getPrimaryDisplay().bounds);
+    await expect.poll(async () => (await geometry(l.app)).content, { message: `full screen ${time}` }).toEqual(screen);
+    await expectSquare(`full screen ${time}`);
+    await full(false);
+    await expect.poll(() => zoomed(l.app), { message: `maximized again ${time}` }).toBe(true);
+    const now = await geometry(l.app);
+    expect(now.content).toEqual(now.area);
+    await expectSquare(`maximized again ${time}`);
+  }
+  await green();
+  await expect.poll(bounds).toEqual(g.bounds);
+  await expectRound("its size again");
+});
+
+// The runners have no graphics card, so Chromium draws in software, and before
+// Windows 11 that is another kind of window (native/windowShape.c `fit`) than
+// a PC with a card has. Windows' own software card makes it the latter.
+test("drawn by a graphics card it is as see-through after maximizing as before", async () => {
+  await l.app.close();
+  await open(["--ignore-gpu-blocklist", "--use-angle=d3d11-warp"]);
+  expect(await l.app.evaluate(({ app }) => app.getGPUFeatureStatus().gpu_compositing)).toBe("enabled");
+  await expectRound("by a card");
+  await green();
+  await expect.poll(() => zoomed(l.app)).toBe(true);
+  await expectSquare("by a card, maximized");
+  await green();
+  await expect.poll(() => zoomed(l.app)).toBe(false);
+  await expectRound("by a card, back");
 });
 
 // linsky's PC 12-23: the frame of the window's floating size stood over the

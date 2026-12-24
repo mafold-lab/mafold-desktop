@@ -205,6 +205,38 @@ static void clear(HWND h) {
   if (dc) ReleaseDC(h, dc);
 }
 
+/** Drawn without the graphics card, before Windows 11: Chromium makes the
+ *  window a layered one and hands Windows its picture whole, as large as what
+ *  is inside. Windows takes one only as large as the window. */
+static bool layered(HWND h) { return (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED) != 0; }
+
+/** Windows has a maximized window reach a frame's width past the screen's
+ *  sides, where nothing is drawn: a layered one is then larger outside than
+ *  inside, and stays on its last picture, small in the corner. So it gets the
+ *  work area to the pixel, without its caption meanwhile: Windows puts one that
+ *  has it back past the sides, whoever moves it (Server 2022, 12-24). */
+static void fit(HWND h) {
+  static bool busy;
+  if (busy || IsIconic(h)) return;
+  LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+  if (!IsZoomed(h) || !layered(h)) {
+    if ((style & WS_CAPTION) != WS_CAPTION) SetWindowLongPtrW(h, GWL_STYLE, style | WS_CAPTION);
+    return;
+  }
+  RECT r;
+  MONITORINFO m = {.cbSize = sizeof m};
+  if (!GetWindowRect(h, &r) || !GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &m)) return;
+  RECT to = m.rcWork;
+  // A taskbar that hides itself takes nothing off the work area, and doesn't
+  // come up over a window that covers the screen.
+  if (EqualRect(&to, &m.rcMonitor)) to.bottom--;
+  if (EqualRect(&r, &to)) return;
+  busy = true;
+  SetWindowLongPtrW(h, GWL_STYLE, style & ~(LONG_PTR)WS_CAPTION);
+  SetWindowPos(h, NULL, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOSENDCHANGING | SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+  busy = false;
+}
+
 static LRESULT CALLBACK onWindow(HWND h, UINT msg, WPARAM w, LPARAM l) {
   Shape* s = find(h);
   if (!s) return DefWindowProcW(h, msg, w, l);
@@ -228,8 +260,19 @@ static LRESULT CALLBACK onWindow(HWND h, UINT msg, WPARAM w, LPARAM l) {
     free(s); // the two it owned went before it
     return CallWindowProcW(was, h, msg, w, l);
   }
+  // All of a maximized layered window is its inside: Chromium takes off it the
+  // frame past the screen, which `fit` does away with.
+  bool whole = msg == WM_NCCALCSIZE && w && IsZoomed(h) && layered(h);
+  RECT all = whole ? ((NCCALCSIZE_PARAMS*)l)->rgrc[0] : (RECT){0};
   LRESULT r = CallWindowProcW(was, h, msg, w, l);
-  if (msg == WM_SIZE) clear(h);
+  if (whole) ((NCCALCSIZE_PARAMS*)l)->rgrc[0] = all;
+  if (msg == WM_WINDOWPOSCHANGED) fit(h);
+  if (msg == WM_SIZE) {
+    // Before Windows 11 a window that was maximized isn't see-through any more,
+    // its cut corners black, until told again.
+    DwmExtendFrameIntoClientArea(h, &(MARGINS){-1, -1, -1, -1});
+    clear(h);
+  }
   if ((msg == WM_WINDOWPOSCHANGED || msg == WM_SHOWWINDOW || msg == WM_EXITSIZEMOVE || msg == WM_DPICHANGED) && (s = find(h)) && s->shadow) follow(s);
   return r;
 }
@@ -361,11 +404,13 @@ static napi_value jsFlat(napi_env env, napi_callback_info info) {
   napi_create_double(env, !h || !flat(h) ? 0 : IsZoomed(h) ? 2 : 1, &r);
   return r;
 }
-/** zoom(handle, on): maximized / back, Windows' own way. */
+/** zoom(handle, on): maximized (1) / back (0), Windows' own way; -1: no longer
+ *  counted as maximized, where it is, for whoever places it next. */
 static napi_value jsZoom(napi_env env, napi_callback_info info) {
   double on = 0;
   HWND h = window(env, info, &on);
-  if (h) ShowWindow(h, on ? SW_MAXIMIZE : SW_RESTORE);
+  if (h && on < 0) SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) & ~(LONG_PTR)WS_MAXIMIZE);
+  else if (h) ShowWindow(h, on ? SW_MAXIMIZE : SW_RESTORE);
   return yes(env, h != NULL);
 }
 /** normal(handle): [x, y, width, height] it goes back to, in screen pixels. */

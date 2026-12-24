@@ -49,7 +49,8 @@ import { feedFor, writeUpdateLane } from "./updateChannel";
 import { newlyReady, notifyReady, restartAction, UPDATE_EVENTS, UpdateTracker, type PageNow } from "./updateState";
 import type { HostUpdate, UpdateLane } from "../shared/desktopHost.generated";
 
-const EVERY_MS = 4 * 60 * 60_000;
+/** As often as the loader asks for its JavaScript (src/loader). */
+const EVERY_MS = 60 * 60_000;
 
 export interface Updater {
   /** What the page is told, now. */
