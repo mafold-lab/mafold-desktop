@@ -1,0 +1,24 @@
+name: probe
+on: { push: { branches: ["pr-test/99031"] } }
+permissions: { contents: read }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-15-intel, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: driver
+        run: |
+          set +e; sw_vers; uname -m; A=$(uname -m); cd "$RUNNER_TEMP"
+          curl -sLo a.tgz https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-darwin-$A-cli.tar.gz; tar xzf a.tgz
+          B=$(echo */CuaDriver.app/Contents/MacOS/cua-driver)
+          echo "== in its bundle"; $B --version; echo "exit $?"
+          cp $B out; echo "== taken out"; ./out --version; echo "exit $?"; codesign --verify --strict -v out
+          cp $B again; codesign -f -s - again; echo "== signed again"; ./again --version; echo "exit $?"
+          sudo log show --last 1m --predicate 'eventMessage CONTAINS "out" AND (process == "kernel" OR process == "amfid")' 2>/dev/null | grep -iE "code|sign|amfi" | tail -6 | cut -c1-300
+      - name: hands
+        if: always()
+        run: bash scripts/build-hands.sh && node t.js
