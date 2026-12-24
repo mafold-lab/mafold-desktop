@@ -17,7 +17,7 @@ export interface ShellConfig {
   /** Unpackaged only: where e2e keeps this run's userData / downloads, and
    *  where `openExternal` is recorded instead of performed; the mafold home
    *  and cli binary the daemon manager uses instead of `~/.mafold` and the
-   *  bundled one; the answer every confirmation dialog gets, and the path
+   *  bundled one; the computer runs' driver; the answer every confirmation dialog gets, and the path
    *  every save dialog does. */
   test: {
     userData?: string;
@@ -25,6 +25,7 @@ export interface ShellConfig {
     externalLog?: string;
     mafoldHome?: string;
     cli?: string;
+    cua?: string;
     confirm?: "yes" | "no";
     saveAs?: string;
   } | null;
@@ -60,6 +61,7 @@ export function resolveConfig(env: Record<string, string | undefined>, packaged:
     env.MAFOLD_DESKTOP_EXTERNAL_LOG ||
     env.MAFOLD_DESKTOP_MAFOLD_HOME ||
     env.MAFOLD_DESKTOP_CLI ||
+    env.MAFOLD_DESKTOP_CUA ||
     env.MAFOLD_DESKTOP_TEST_SAVE_AS ||
     confirm
       ? {
@@ -68,6 +70,7 @@ export function resolveConfig(env: Record<string, string | undefined>, packaged:
           externalLog: env.MAFOLD_DESKTOP_EXTERNAL_LOG,
           mafoldHome: env.MAFOLD_DESKTOP_MAFOLD_HOME,
           cli: env.MAFOLD_DESKTOP_CLI,
+          cua: env.MAFOLD_DESKTOP_CUA,
           confirm,
           saveAs: env.MAFOLD_DESKTOP_TEST_SAVE_AS,
         }

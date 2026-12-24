@@ -8,6 +8,7 @@ import { shell as electronShell, webContents as electronWebContents, type BaseWi
 
 import type { BrowserProfiles } from "./browserProfiles";
 import type { BrowserRuns } from "./browserRuns";
+import type { ComputerRuns } from "./computerRuns";
 import type { SiteFreezes } from "./siteFreeze";
 import type { ChatWindows } from "./chatWindows";
 import type { DeskDragLayer } from "./deskDrag";
@@ -45,6 +46,9 @@ export class Shell {
   deskDrag: DeskDragLayer | null = null;
   /** Agents' browser programs and their tabs (browserRuns/). */
   browserRuns: BrowserRuns | null = null;
+  /** Agents' programs in the person's own apps (computerRuns/); null where
+   *  the app came without its driver. */
+  computerRuns: ComputerRuns | null = null;
   /** The site tabs held still (siteFreeze.ts). */
   siteFreezes: SiteFreezes | null = null;
   /** Sites on tabs asking to open another program (openApp.ts). */

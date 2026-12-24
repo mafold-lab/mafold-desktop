@@ -2,7 +2,7 @@
 // this account on this computer can open — a Unix socket in a folder of the
 // app's only the account may enter, on Windows a named pipe nobody can guess
 // the name of — and a key, written for whoever may knock: `browser-door.json`
-// in the mafold home (`~/.mafold`, the cli's own), the account's alone to
+// (a computer run's, computerRuns/: `computer-door.json`) in the mafold home (`~/.mafold`, the cli's own), the account's alone to
 // read. No TCP port, nothing a web page can reach: ego lite talks to its
 // browser over Mojo for the same reason (ops 12-12), and Mojo between two
 // programs rides this same kind of channel.
@@ -31,7 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { log } from "../log";
-import { DOOR_FILE, DOOR_VERSION, eventLine, HELLO_MS, LineReader, MAX_CLIENTS, MAX_UNREAD, readDoorRequest, type DoorEvent, type DoorRequest } from "./plan";
+import { DOOR_FILES, DOOR_VERSION, eventLine, HELLO_MS, LineReader, MAX_CLIENTS, MAX_UNREAD, readDoorRequest, type DoorEvent, type DoorRequest } from "./plan";
 
 /** What the key file says. */
 export interface DoorKey {
@@ -61,7 +61,7 @@ export class DoorClient {
     if (this.gone || this.sock.destroyed) return;
     // A client that stopped reading is let go before it fills the shell.
     if (this.sock.writableLength > MAX_UNREAD) {
-      log("browser door: a client stopped reading");
+      log("a door's client stopped reading");
       this.sock.destroy();
       return;
     }
@@ -70,6 +70,8 @@ export class DoorClient {
 }
 
 export interface DoorOptions {
+  /** Whose it is: its key, its socket and its pipe are named after it. */
+  name: keyof typeof DOOR_FILES;
   /** The mafold home, where the key goes. */
   home: string;
   /** The app's own data, where the socket goes. */
@@ -95,7 +97,7 @@ export class Door {
 
   /** Where the key is written. */
   get keyFile(): string {
-    return join(this.o.home, DOOR_FILE);
+    return join(this.o.home, DOOR_FILES[this.o.name]);
   }
 
   /** Open it, once: listening, then the key written. */
@@ -109,7 +111,7 @@ export class Door {
 
   private async listen(): Promise<void> {
     const token = randomBytes(32).toString("hex");
-    const path = this.o.windows ? `\\\\.\\pipe\\mafold-browser-${randomBytes(16).toString("hex")}` : this.socketPath();
+    const path = this.o.windows ? `\\\\.\\pipe\\mafold-${this.o.name}-${randomBytes(16).toString("hex")}` : this.socketPath();
     const server = createServer((sock) => this.accept(sock));
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -118,7 +120,7 @@ export class Door {
         resolve();
       });
     });
-    server.on("error", (err) => log("browser door:", String(err)));
+    server.on("error", (err) => log(`${this.o.name} door:`, String(err)));
     if (!this.o.windows) chmodSync(path, 0o600);
     this.server = server;
     this.token = token;
@@ -127,13 +129,13 @@ export class Door {
     const tmp = `${this.keyFile}.${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(key)}\n`, { mode: 0o600 });
     renameSync(tmp, this.keyFile);
-    log("browser door open");
+    log(`${this.o.name} door open`);
   }
 
   /** A folder of the app's only the account may enter, and the socket in it;
    *  in a folder of its own in the system's temp when that path is too long. */
   private socketPath(): string {
-    const inData = join(this.o.data, "browser-door");
+    const inData = join(this.o.data, `${this.o.name}-door`);
     let dir = inData;
     if (join(inData, "door.sock").length > MAX_SOCKET_PATH) dir = mkdtempSync(join(tmpdir(), "mafold-door-"));
     else mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -161,7 +163,7 @@ export class Door {
     if (this.dir) rmSync(this.dir, { recursive: true, force: true });
     this.dir = null;
     this.token = "";
-    log("browser door closed");
+    log(`${this.o.name} door closed`);
   }
 
   private tokenIs(token: string): boolean {
@@ -184,7 +186,7 @@ export class Door {
       if (refused) return;
       const got = lines.push(chunk);
       if (!got) {
-        log("browser door: a line too long");
+        log(`${this.o.name} door: a line too long`);
         sock.destroy();
         return;
       }

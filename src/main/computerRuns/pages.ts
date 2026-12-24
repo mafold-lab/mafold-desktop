@@ -1,0 +1,102 @@
+// What the shell draws for a computer run, as documents: the bar at the top of
+// the screen while an agent works in the person's apps, and the panel that
+// asks for the two macOS settings it needs. Pure, words and all: windows.ts
+// shows them. A press is a navigation to `mafold-cu:<act>`, which the window
+// refuses and hears (as the shell's own window buttons do, shellLights.ts).
+
+/** The person's hands, from the bar and from the panel. */
+export const COMPUTER_ACTS = ["take", "hand", "stop", "accessibility", "screen", "cancel"] as const;
+export type ComputerAct = (typeof COMPUTER_ACTS)[number];
+
+const SCHEME = "mafold-cu:";
+export const readComputerAct = (url: string): ComputerAct | null => COMPUTER_ACTS.find((a) => url === `${SCHEME}${a}`) ?? null;
+
+const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** The room around the bar for its shadow. */
+export const BAR_MARGIN = 16;
+export const BAR_HEIGHT = 34;
+/** The widest it grows, the room included. */
+export const BAR_MAX = 520;
+
+const page = (title: string, css: string, body: string): string =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(
+    `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src https: data:"><title>${esc(title)}</title><style>
+:root{color-scheme:light dark;--tx:#1a1a1a;--mt:#66666b;--pn:#fafafc;--fill:rgba(0,0,0,.06);--bd:rgba(0,0,0,.1);--ok:#1f9d45;--line:rgba(0,0,0,.16);--ac:#2ea06b;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--tx:#f0f0f0;--mt:#a5a5ab;--pn:#2c2c2f;--fill:rgba(255,255,255,.1);--bd:rgba(255,255,255,.11);--ok:#41c869;--line:rgba(255,255,255,.2)}}
+*{box-sizing:border-box}html,body{margin:0;background:transparent}
+body{font:13px/18px -apple-system,system-ui,"Segoe UI","PingFang SC",sans-serif;color:var(--tx);-webkit-user-select:none;cursor:default;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none;cursor:default;-webkit-user-drag:none}
+${css}</style></head><body>${body}</body></html>`,
+  )}`;
+
+export interface BarState {
+  name: string;
+  /** The agent's picture, where the page gave one. */
+  image: string;
+  accent: string;
+  onAccent: string;
+  /** Who has the app now: the agent; the person, who took it; or the person,
+   *  whom the agent asked. */
+  who: "agent" | "you" | "asked";
+  /** The whole line, and what of it is bold. */
+  words: string;
+  bold: string;
+  take: string;
+  hand: string;
+  stop: string;
+}
+
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const colour = (v: string, or: string): string => (COLOR_RE.test(v) ? v : or);
+const bold = (words: string, name: string): string => {
+  const at = name ? words.indexOf(name) : -1;
+  return at < 0 ? esc(words) : `${esc(words.slice(0, at))}<b>${esc(name)}</b>${esc(words.slice(at + name.length))}`;
+};
+
+/** The bar: the agent's face, what it is doing where, and Take over / Hand
+ *  back and Stop. */
+export function barPage(s: BarState): string {
+  const face = /^https:\/\//.test(s.image) ? `<img src="${esc(s.image)}" alt="" draggable="false">` : `<i>${esc([...s.name][0]?.toUpperCase() ?? "")}</i>`;
+  const act = s.who === "agent" ? `<a class="bt" role="button" href="${SCHEME}take">${esc(s.take)}</a>` : `<a class="bt p" role="button" href="${SCHEME}hand">${esc(s.hand)}</a>`;
+  return page(
+    s.words,
+    `:root{--ac:${colour(s.accent, "#2ea06b")};--on:${colour(s.onAccent, "#ffffff")}}
+html,body{overflow:hidden}body{padding:${BAR_MARGIN}px;width:max-content;max-width:${BAR_MAX}px}
+#b{display:flex;align-items:center;gap:7px;height:${BAR_HEIGHT}px;padding:0 4px 0 5px;border-radius:${BAR_HEIGHT / 2}px;background:var(--pn);box-shadow:0 4px 14px rgba(0,0,0,.26),0 0 0 .5px var(--line);font-size:12.5px}
+#w{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#w b{font-weight:600}
+#f{position:relative;width:24px;height:24px;flex:none;display:grid;place-items:center}
+#f img,#f i{width:18px;height:18px;border-radius:50%;object-fit:cover;display:grid;place-items:center;background:var(--ac);color:var(--on);font:600 11px/1 -apple-system,system-ui,sans-serif}
+#f:after{content:"";position:absolute;inset:0;border-radius:50%;border:1.5px solid var(--ac)}
+.agent #f:after{animation:p 1.4s ease-in-out infinite}@keyframes p{50%{opacity:.3}}
+.bt{flex:none;height:26px;line-height:26px;padding:0 11px;border-radius:13px;background:var(--fill);font-weight:500;white-space:nowrap}
+.bt.p{background:var(--ac);color:var(--on);font-weight:600}.bt:hover{filter:brightness(.93)}.bt:first-of-type{margin-left:5px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}`,
+    `<div id="b" class="${s.who}" role="status" aria-label="${esc(s.words)}"><span id="f">${face}</span><span id="w" title="${esc(s.words)}">${bold(s.words, s.bold)}</span>${act}<a class="bt" role="button" href="${SCHEME}stop">${esc(s.stop)}</a></div>`,
+  );
+}
+
+export interface AccessState {
+  accessibility: boolean;
+  screen: boolean;
+  words: { title: string; body: string; accessibility: string; accessibilityWhy: string; screen: string; screenWhy: string; turnOn: string; on: string; later: string; cancel: string };
+}
+
+export const ACCESS_SIZE = { width: 420, height: 300 } as const;
+
+/** The two settings macOS keeps for the person to turn on, each with its state. */
+export function accessPage(s: AccessState): string {
+  const w = s.words;
+  const row = (on: boolean, act: ComputerAct, name: string, why: string) =>
+    `<div class="r"><span><b>${esc(name)}</b><small>${esc(why)}</small></span>${on ? `<em>✓ ${esc(w.on)}</em>` : `<a class="bt" role="button" href="${SCHEME}${act}">${esc(w.turnOn)}</a>`}</div>`;
+  return page(
+    w.title,
+    `body{padding:20px;background:var(--pn);min-height:100vh;display:flex;flex-direction:column}
+h1{margin:0 0 4px;font-size:16px;line-height:22px;font-weight:600}p{margin:0 0 12px;color:var(--mt)}
+.r{display:flex;align-items:center;gap:12px;min-height:58px;border-top:1px solid var(--bd);padding:8px 0}.r span{flex:1;min-width:0}.r b{display:block;font-weight:600}small{display:block;color:var(--mt);font-size:12px;line-height:16px}
+em{font-style:normal;font-weight:500;color:var(--ok);white-space:nowrap}
+.bt{flex:none;height:28px;line-height:28px;padding:0 13px;border-radius:14px;background:var(--fill);font-weight:500;white-space:nowrap}.bt:hover{filter:brightness(.93)}
+.f{margin-top:auto;padding-top:12px;display:flex;align-items:center;gap:12px;border-top:1px solid var(--bd)}.f p{margin:0;flex:1;font-size:12px;line-height:16px}`,
+    `<h1>${esc(w.title)}</h1><p>${esc(w.body)}</p>${row(s.accessibility, "accessibility", w.accessibility, w.accessibilityWhy)}${row(s.screen, "screen", w.screen, w.screenWhy)}<div class="f"><p>${esc(w.later)}</p><a class="bt" role="button" href="${SCHEME}cancel">${esc(w.cancel)}</a></div>`,
+  );
+}

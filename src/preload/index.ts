@@ -70,6 +70,8 @@ import {
   type RuntimeLoginResult,
   type RuntimeLoginStart,
   type BrowserRunsEvent,
+  type ComputerRunFace,
+  type ComputerRunsEvent,
   type BrowserRunState,
   type SiteSignIn,
   type UnreadSummary,
@@ -166,6 +168,7 @@ if (webOrigin && window.location.origin === webOrigin) {
           },
         }
       : null),
+    ...(caps.includes("computer-runs") ? { computerRuns: { face: (agent: string, face: ComputerRunFace) => ipcRenderer.send(IPC.computerRunsFace, agent, face) } } : null),
     ...(caps.includes("site-freeze")
       ? { freezeSite: (tab: number, frozen: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.siteFreeze, tab, frozen) }
       : null),
@@ -351,6 +354,19 @@ if (webOrigin && window.location.origin === webOrigin) {
             } else if (e.kind === "resume" && str(e.ask) && str(e.run) && str(e.agent) && str(e.profile) && str(e.tab)) {
               deliver({ kind: "resume", ask: e.ask as string, run: e.run as string, agent: e.agent as string, profile: e.profile as string, tab: e.tab as string });
             }
+          } catch {
+            /* a malformed frame is dropped */
+          }
+        });
+      }
+      // `computer-runs`: how an agent's run in the person's apps stands, as JSON.
+      if (name === "computer-runs") {
+        return subscribe(name, (p) => {
+          if (typeof p !== "string") return;
+          try {
+            const e = JSON.parse(p) as Record<string, unknown>;
+            if (typeof e.run !== "string" || typeof e.agent !== "string" || typeof e.app !== "string" || !(BROWSER_RUN_STATES as readonly unknown[]).includes(e.state)) return;
+            (cb as unknown as (e: ComputerRunsEvent) => void)({ run: e.run, agent: e.agent, app: e.app, state: e.state as BrowserRunState, ...(typeof e.why === "string" ? { why: e.why } : {}) });
           } catch {
             /* a malformed frame is dropped */
           }

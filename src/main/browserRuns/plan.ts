@@ -12,8 +12,9 @@ import { MAX_CALL } from "./channels";
 
 /** What the door speaks. A client says which in its hello. */
 export const DOOR_VERSION = 1;
-/** The door's key, in the mafold home (door.ts). */
-export const DOOR_FILE = "browser-door.json";
+/** The doors' keys, in the mafold home (door.ts): this one's, and the one for
+ *  the computer's own apps (computerRuns/), which speaks the same frames. */
+export const DOOR_FILES = { browser: "browser-door.json", computer: "computer-door.json" } as const;
 
 /** The most one line may hold either way — a program in, a picture out. A
  *  longer one ends the connection. */
@@ -192,9 +193,9 @@ export type RunCall =
  *  `refused`: not an address a tab may go to, or a protocol command off the
  *  list. `missing`: nothing in the page is called that, or the
  *  run has no such file. `closed`: the tab
- *  went. `tabs`: it has as many tabs as a run may. `tab`: the page didn't
+ *  went. `denied`: the person said no (a computer run's app). `tabs`: it has as many tabs as a run may. `tab`: the page didn't
  *  give it one. `ended`: the run is over. */
-export type CallError = "call" | "password" | "mafold" | "refused" | "missing" | "closed" | "tabs" | "tab" | "ended" | "failed";
+export type CallError = "call" | "denied" | "password" | "mafold" | "refused" | "missing" | "closed" | "tabs" | "tab" | "ended" | "failed";
 
 export class RunCallError extends Error {
   constructor(
@@ -404,9 +405,9 @@ export function readOutcome(json: unknown): Outcome {
 
 /** What's wrong with a program as JavaScript, at its own line and column, or
  *  null. Only read here, never run: it runs in its page (runner.ts). */
-export function syntaxError(program: string): string | null {
+export function syntaxError(program: string, wrap: (program: string) => string = wrapProgram): string | null {
   try {
-    new Script(wrapProgram(program), { filename: "program.js", lineOffset: -1 });
+    new Script(wrap(program), { filename: "program.js", lineOffset: -1 });
     return null;
   } catch (err) {
     if (!(err instanceof SyntaxError)) return null;
@@ -423,13 +424,9 @@ export const grantKey = (agent: string, profile: string): string => `${agent}\n$
 
 // ── the words the program runs in ───────────────────────────────────────────
 
-/** What a program has, in its own page: `browser` (`open`, `resume`, `tabs`,
- *  `row`, `close`, `ask`), a tab for each it opened or took back (`goto`, `look`, `click`, `fill`, `upload`, `type`,
- *  `key`, `scroll`, `wait`, `read`, `shot`, `cdp`, `close`), `console` and `sleep`.
- *  Every call goes out through the preload's `mafoldRun` as JSON, and a call
- *  the shell refused throws an Error with its `code` (`CallError`). */
-export const PRELUDE = `(() => {
-  const bridge = window.mafoldRun;
+/** What every program's page starts from: `call` (a refused one throws an
+ *  Error with its `code`), `console` and `sleep`. */
+export const PRELUDE_BASE = `  const bridge = window.mafoldRun;
   const call = async (op, args) => {
     const answer = JSON.parse(await bridge.call(JSON.stringify(Object.assign({ op }, args))));
     if (answer.error) {
@@ -446,7 +443,15 @@ export const PRELUDE = `(() => {
   };
   const say = (...a) => bridge.log(a.map(text).join(" "));
   const console = Object.freeze({ log: say, info: say, warn: say, error: say, debug: say });
-  const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));`;
+
+/** What a program has, in its own page: `browser` (`open`, `resume`, `tabs`,
+ *  `row`, `close`, `ask`), a tab for each it opened or took back (`goto`, `look`, `click`, `fill`, `upload`, `type`,
+ *  `key`, `scroll`, `wait`, `read`, `shot`, `cdp`, `close`), `console` and `sleep`.
+ *  Every call goes out through the preload's `mafoldRun` as JSON, and a call
+ *  the shell refused throws an Error with its `code` (`CallError`). */
+export const PRELUDE = `(() => {
+${PRELUDE_BASE}
   const made = new Map();
   const tab = (id) => {
     if (made.has(id)) return made.get(id);
@@ -485,7 +490,9 @@ export const PRELUDE = `(() => {
 /** The program as its page runs it: an async function given the prelude's
  *  names. What comes back is JSON either way (`readOutcome`): `[true, value]`,
  *  or `[false, what it threw]`. */
-export const wrapProgram = (program: string): string =>
-  `(async ({ browser, console, sleep }) => {\n${program}\n})(${PRELUDE}).then(
+export const wrapProgram = (program: string): string => wrapWith("browser, console, sleep", PRELUDE, program);
+
+export const wrapWith = (names: string, prelude: string, program: string): string =>
+  `(async ({ ${names} }) => {\n${program}\n})(${prelude}).then(
   (v) => { try { return JSON.stringify([true, v === undefined ? null : v]); } catch { return JSON.stringify([true, String(v)]); } },
   (e) => JSON.stringify([false, { message: String((e && e.message) || e), stack: String((e && e.stack) || ""), code: (e && typeof e.code === "string" && e.code) || null }]))`;

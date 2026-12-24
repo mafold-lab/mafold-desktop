@@ -6,7 +6,7 @@
 // own updates. The page reaches all of it through `window.mafoldHost`
 // (src/preload, contract in client-shared/desktopHost.ts).
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, safeStorage, dialog, Menu, nativeTheme, powerMonitor } from "electron";
 
@@ -15,6 +15,7 @@ import { launchedAtLogin, makeAutostart } from "./autostart";
 import { registerBridge } from "./bridge";
 import { BrowserProfiles } from "./browserProfiles";
 import { ChatWindows } from "./chatWindows";
+import { leaveOut } from "./chrome";
 import { DeskDragLayer } from "./deskDrag";
 import { DeskWindow } from "./deskWindow";
 import { APP_ID, resolveConfig } from "./config";
@@ -34,7 +35,7 @@ import { Strings, type StringTable } from "./i18n";
 import { initLog, log } from "./log";
 import { buildMenu } from "./menu";
 import { initNotifications, notificationsShown, notifyPermission, saw, updateNoticesPosted } from "./notify";
-import { staticPath } from "./paths";
+import { resourcePath, staticPath } from "./paths";
 import { noteRelaunch, noteVersion, relaunchUrl, takeRelaunch } from "./relaunch";
 import { enablePasskeys, guardAllContents, guardSession } from "./security";
 import { enableShareExtension } from "./shareExtension";
@@ -42,6 +43,7 @@ import { Shell } from "./shell";
 import { closeTabOnKey, guardSites } from "./sites";
 import { SavedFiles } from "./savedFiles";
 import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
+import { ComputerRuns, computerRunsConfirm } from "./computerRuns";
 import { createTray, refreshTray, trayLabels } from "./tray";
 import { initUpdater } from "./updater";
 import { createMainWindow, saveWindowState } from "./window";
@@ -159,13 +161,24 @@ if (!app.requestSingleInstanceLock()) {
     // open while the page listens — the page shows the agents' tabs — and
     // every run stops when it stops, or the app quits.
     s.browserRuns = new BrowserRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), windows: os === "windows", confirm: browserRunsConfirm(s) });
+    // An agent's program in the person's own apps (cap `computer-runs`): only
+    // in a binary that came with its driver, so an older one running this
+    // JavaScript (`desktop.js@`) doesn't offer it.
+    const cua = cfg.test?.cua ?? resourcePath("bin", `${process.platform}-${process.arch}`, "cua-driver");
+    if (os !== "windows" && existsSync(cua)) s.computerRuns = new ComputerRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), exe: cua, confirm: computerRunsConfirm(s) });
+    else leaveOut("computer-runs");
     s.onSubscribe((name) => {
       if (name === "browser-runs") s.browserRuns?.listen();
+      if (name === "computer-runs") s.computerRuns?.listen();
     });
     s.onUnsubscribe((name) => {
       if (name === "browser-runs") s.browserRuns?.unlisten();
+      if (name === "computer-runs") s.computerRuns?.unlisten();
     });
-    app.on("before-quit", () => s.browserRuns?.unlisten());
+    app.on("before-quit", () => {
+      s.browserRuns?.unlisten();
+      s.computerRuns?.unlisten(true);
+    });
     // A site on a tab asking to open another program (cap `open-app`).
     s.openApps = new OpenApps(s);
     // Settings ▸ Performance (cap `process-metrics`): sampled from launch.

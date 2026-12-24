@@ -1,0 +1,9 @@
+{
+  "repo": "trycua/cua",
+  "tag": "cua-driver-rs-v0.85.0",
+  "version": "0.85.0",
+  "sha256": {
+    "darwin-arm64": "88d4c8f6171045948f8a67896ba61e52db949a586f45d9952456d53639704d9b",
+    "darwin-x86_64": "995b04cb00c815bcf3b117065d49263c107fb0cef78aca9344df31aa250022ac"
+  }
+}

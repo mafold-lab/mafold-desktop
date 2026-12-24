@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, type BrowserRow, type BrowserRowTab, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type WindowCorners, type Appearance, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, type BrowserRow, type BrowserRowTab, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type WindowCorners, type Appearance, type ComputerRunFace, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,7 +67,7 @@ export const readPageRect = (v: unknown): PageRect | null => {
 };
 
 export const readEventName = (v: unknown): HostEventName | null =>
-  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "browser-runs" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" || v === "site-download" || v === "site-login" ? v : null;
+  v === "navigate" || v === "share" || v === "command" || v === "resume" || v === "daemon" || v === "window" || v === "notify-permission" || v === "update" || v === "logs" || v === "open-link" || v === "open-incognito-link" || v === "open-profile-link" || v === "browser-runs" || v === "computer-runs" || v === "chat-windows" || v === "chat-window-fold" || v === "desk-open" || v === "desk-window" || v === "desk-command" || v === "desk-event" || v === "open-app" || v === "site-download" || v === "site-login" ? v : null;
 
 /** `openDesk`: the page's `DeskOpen`, as JSON — passed on as it came, once it
  *  is the shape and size of one. What the file tab holds is the Desk's page's
@@ -175,6 +175,20 @@ export function readBrowserRow(v: unknown): BrowserRow | null {
     return [tab];
   });
   return { tabs, closed: o.closed as number };
+}
+
+/** What an agent looks like, for the bar (`computer-runs`): its name, an https
+ *  picture, two colours. */
+export function readRunFace(v: unknown): ComputerRunFace | null {
+  const o = obj(v);
+  if (!o || typeof o.name !== "string" || !o.name.trim()) return null;
+  const colour = (c: unknown): c is string => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c);
+  return {
+    name: clip(o.name.trim(), 60),
+    ...(typeof o.image === "string" && o.image.length <= 2000 && /^https:\/\//.test(o.image) ? { image: o.image } : null),
+    ...(colour(o.accent) ? { accent: o.accent } : null),
+    ...(colour(o.onAccent) ? { onAccent: o.onAccent } : null),
+  };
 }
 
 /** Who has a run's tabs (`browser-runs`). */

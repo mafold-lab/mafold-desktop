@@ -122,6 +122,10 @@ runners:
 - Uploads to `cdn.mafold.com/desktop/stable/` on the nightly lane (below) and a
   GitHub prerelease there.
 
+The driver agents' computer runs work through (Cua Driver, MIT) is pinned in
+`cua.lock.json` and fetched by `scripts/fetch-cua.mjs` (macOS). A local build
+without it has no computer runs, and nothing else changes.
+
 The bundled mafold-cli is pinned in `cli.lock.json` (version + sha256 per
 target) and fetched by `scripts/fetch-cli.mjs`; the build refuses a cli that
 cannot answer `mafold status --json`. Moving to a newer cli is a one-line change

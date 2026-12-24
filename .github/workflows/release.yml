@@ -57,6 +57,8 @@ jobs:
       - run: npm ci
       - name: Bundled mafold-cli (pinned, checksummed, must answer status --json)
         run: node scripts/fetch-cli.mjs --mac --check
+      - name: The driver for computer runs (pinned, checksummed)
+        run: node scripts/fetch-cua.mjs --mac --check
       # Our own keychain, handed to electron-builder as CSC_KEYCHAIN — NOT
       # CSC_LINK. With CSC_LINK, electron-builder 26 imports the p12 into a temp
       # keychain it creates with a random password, then runs
@@ -173,6 +175,21 @@ jobs:
               codesign -dv "$cli" 2>&1 | grep -q 'Identifier=com.mafold.cli' || { echo "::error::$cli was re-signed"; exit 1; }
             done
           done
+      # It must be ours to macOS (it works on Mafold's permissions), and still
+      # start once signed; an app without it only has no computer runs, quietly.
+      - name: The computer runs' driver is in the app, signed as it, and answers
+        run: |
+          set -euo pipefail
+          for app in release/mac*/Mafold.app; do
+            n=0
+            for d in "$app"/Contents/Resources/resources/bin/darwin-*/cua-driver; do
+              n=$((n + 1))
+              codesign --verify --strict --verbose=2 "$d"
+              codesign -dv "$d" 2>&1 | grep -q '^TeamIdentifier=UGZPUZZYDD$' || { echo "::error::$d is not signed by team UGZPUZZYDD"; exit 1; }
+            done
+            [ "$n" = 1 ] || { echo "::error::$app has $n drivers"; exit 1; }
+          done
+          node scripts/check-cua.mjs release/mac*/Mafold.app
       # The feed is latest-mac.yml for X.Y.Z, beta-mac.yml for X.Y.Z-beta.N
       # (r2-publish.sh takes the one the version's line needs, and checks it
       # announces this version).

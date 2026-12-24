@@ -291,7 +291,7 @@ describe("the door", () => {
     const root = mkdtempSync(join(tmpdir(), "mafold-door-test-"));
     const heard: Array<[DoorClient, unknown]> = [];
     const gone: DoorClient[] = [];
-    door = new Door({ home: join(root, "home"), data: join(root, "data"), windows, app: "0.0.0-test", request: (c, r) => heard.push([c, r]), gone: (c) => gone.push(c) });
+    door = new Door({ name: "browser", home: join(root, "home"), data: join(root, "data"), windows, app: "0.0.0-test", request: (c, r) => heard.push([c, r]), gone: (c) => gone.push(c) });
     await door.open();
     const key = JSON.parse(readFileSync(door.keyFile, "utf8")) as DoorKey;
     return { key, heard, gone, keyFile: door.keyFile };

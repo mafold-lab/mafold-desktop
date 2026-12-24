@@ -150,6 +150,16 @@ export const HOST_CAPS = [
   // (`browserRuns.stop` / `control`). Nothing in the page reads or acts in
   // those tabs: the shell does, never in a password field.
   "browser-runs",
+  // `computer-runs` (macOS) — an agent's program for the person's own apps, run
+  // by the shell (flag `computerRuns`, ops 12-24: computer use whatever the
+  // model, as `browser-runs` is). The same door, under a key of its own; the
+  // person says yes per agent and app in the shell's dialog. The shell draws
+  // it all itself — the bar at the top of the screen with Take over, Hand back
+  // and Stop — as the page may be out of sight. The door is open while the page
+  // listens to `on("computer-runs")`, which says how each run stands; the page
+  // answers with what the agent looks like (`computerRuns.face`). Only where
+  // the app came with its driver.
+  "computer-runs",
   // `browser-profiles` (macOS) — the logins of the person's Chrome and Safari
   // profiles, brought into Mafold's browser (Settings ▸ Connections ▸ Browsers,
   // flag `browserProfiles`). `browsers.list` finds the profiles on this
@@ -544,7 +554,7 @@ export interface OAuthResult {
   error?: string;
 }
 
-export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "browser-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app" | "site-download" | "site-login";
+export type HostEventName = "navigate" | "share" | "command" | "resume" | "daemon" | "window" | "notify-permission" | "update" | "logs" | "open-link" | "open-incognito-link" | "open-profile-link" | "browser-runs" | "computer-runs" | "chat-windows" | "chat-window-fold" | "desk-open" | "desk-window" | "desk-command" | "desk-event" | "open-app" | "site-download" | "site-login";
 
 /** A page of a profile's history (`site-history`), its icon as a `data:` link. */
 export interface SiteVisit {
@@ -708,6 +718,26 @@ export interface BrowserRowTab {
 export interface BrowserRow {
   tabs: BrowserRowTab[];
   closed: number;
+}
+
+/** `computer-runs`: how an agent's run in the person's apps stands. `app`: the
+ *  one it is in now, by name; "" before the first. The states are a browser
+ *  run's. */
+export interface ComputerRunsEvent {
+  run: string;
+  agent: string;
+  app: string;
+  state: BrowserRunState;
+  why?: string;
+}
+
+/** What an agent looks like, for the shell's bar: its name, its picture (an
+ *  https address) and the accent the person picked, with the ink on it. */
+export interface ComputerRunFace {
+  name: string;
+  image?: string;
+  accent?: string;
+  onAccent?: string;
 }
 
 /** How long a run waits for the page to answer an `open` or a `resume`. */
@@ -1542,6 +1572,9 @@ export interface MafoldHost {
   /** `browser-runs`: see `BrowserRunsEvent`. Listening opens the door to
    *  agents' programs; when nobody listens, it closes and every run stops. */
   on(ev: "browser-runs", cb: (e: BrowserRunsEvent) => void): () => void;
+  /** `computer-runs`: see `ComputerRunsEvent`. Listening opens the door to
+   *  agents on this computer; with nobody listening, every run stops. */
+  on(ev: "computer-runs", cb: (e: ComputerRunsEvent) => void): () => void;
   /** `site-downloads`: a site tab's download began, moved or ended. */
   on(ev: "site-download", cb: (d: SiteDownload) => void): () => void;
   /** `site-logins`: a site tab's sign-in form (`SiteLoginEvent`). */
@@ -1596,6 +1629,8 @@ export interface MafoldHost {
      *  run's tabs, everything the program does in them waits. */
     control(run: string, to: "you" | "agent"): void;
   };
+  /** `computer-runs` only — check the cap; an older shell has no such object. */
+  computerRuns?: { face(agent: string, face: ComputerRunFace): void };
   /** `site-freeze` only — check the cap; an older shell has no such method.
    *  `tab` is the site's `<webview>` (`getWebContentsId()`). False: not one of
    *  the page's site tabs, or it is gone. */
@@ -1875,6 +1910,7 @@ export const IPC = {
   browserRunsRow: "mafold-host:browser-runs-row",
   browserRunsStop: "mafold-host:browser-runs-stop",
   browserRunsControl: "mafold-host:browser-runs-control",
+  computerRunsFace: "mafold-host:computer-runs-face",
   siteFreeze: "mafold-host:site-freeze",
   siteRest: "mafold-host:site-rest",
   browsersList: "mafold-host:browsers-list",

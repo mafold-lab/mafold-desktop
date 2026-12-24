@@ -25,7 +25,7 @@ import { SiteRests } from "./siteRest";
 import { searchSuggestions } from "./searchSuggest";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAppearance, readAuthorizeUrl, readBrowserRow, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAgentName, readAppearance, readAuthorizeUrl, readBrowserRow, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunFace, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readSavedCorners, saveWindowCorners } from "./windowCorners";
 import {
   DEFAULT_PROFILE,
@@ -373,6 +373,14 @@ export function registerBridge(
       if (r && c) runs.control(r, c);
     });
   }
+
+  // An agent's run in the person's apps (computerRuns/): the shell draws it,
+  // and the page says what the agent looks like.
+  on(IPC.computerRunsFace, (_e, agent, face) => {
+    const a = readAgentName(agent);
+    const f = readRunFace(face);
+    if (a && f) shell.computerRuns?.face(a, f);
+  });
 
   // Which accounts the sites' tabs are lent (siteSignIn.ts). The main page
   // only: a conversation's own window was never offered it.

@@ -2,7 +2,7 @@
 // shown, sandboxed as a site is, in a session that reaches nothing — every
 // request refused, every permission no, no window, no download, nowhere to go
 // — with one way out: the calls its preload hands the shell
-// (src/preload/runner.ts), each checked against its run (index.ts). No Node,
+// (src/preload/runner.ts), each checked against its run (`RunnerHost`). No Node,
 // no files, no environment. What it has is the tabs it opened.
 //
 // The plan put it in a utilityProcess with a Node `vm`, as ego lite runs its
@@ -14,9 +14,10 @@
 // Stopping is closing it: a program in an endless loop goes with its renderer.
 
 import { join } from "node:path";
-import { session as electronSession, WebContentsView, type Session, type WebContents } from "electron";
+import { ipcMain, session as electronSession, WebContentsView, type Session, type WebContents } from "electron";
 
 import { log } from "../log";
+import { RUN_CALL, RUN_LOG } from "./channels";
 
 /** Held in memory: nothing it does reaches the disk. */
 const PARTITION = "mafold-browser-runner";
@@ -44,12 +45,35 @@ function runnerSession(): Session {
   return ses;
 }
 
+/** What a runner's page may do: its calls, answered with JSON, and its
+ *  console. `gone`: its page crashed. */
+export interface RunnerHost {
+  call: (json: unknown) => Promise<string>;
+  log: (text: string) => void;
+  gone: (why: string) => void;
+}
+
+/** Each runner's page, and what answers it: a call is answered only for the
+ *  run it belongs to — a browser run's (index.ts) or a computer run's
+ *  (computerRuns/). */
+const hosts = new Map<WebContents, RunnerHost>();
+let wired = false;
+function wire(): void {
+  if (wired) return;
+  wired = true;
+  ipcMain.handle(RUN_CALL, (e, json) => hosts.get(e.sender)?.call(json) ?? JSON.stringify({ error: "ended" }));
+  ipcMain.on(RUN_LOG, (e, text) => {
+    if (typeof text === "string") hosts.get(e.sender)?.log(text);
+  });
+}
+
 export class Runner {
   private readonly view: WebContentsView;
   private closed = false;
 
-  constructor(gone: (why: string) => void) {
+  constructor(host: RunnerHost) {
     runnerSession();
+    wire();
     this.view = new WebContentsView({
       webPreferences: {
         sandbox: true,
@@ -79,8 +103,9 @@ export class Runner {
     c.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     c.setAudioMuted(true);
     c.on("render-process-gone", (_e, details) => {
-      if (!this.closed) gone(details.reason);
+      if (!this.closed) host.gone(details.reason);
     });
+    hosts.set(c, host);
   }
 
   get contents(): WebContents {
@@ -101,6 +126,7 @@ export class Runner {
     if (this.closed) return;
     this.closed = true;
     const c = this.view.webContents;
+    hosts.delete(c);
     if (c.isDestroyed()) return;
     try {
       c.forcefullyCrashRenderer();

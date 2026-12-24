@@ -20,41 +20,19 @@
 
 import { randomUUID } from "node:crypto";
 import { open as openFile, stat } from "node:fs/promises";
-import { dialog, ipcMain, type WebContents } from "electron";
+import { dialog, type WebContents } from "electron";
 
 import { log } from "../log";
 import { decideSiteNavigation } from "../policy";
 import type { Shell } from "../shell";
 import { DEFAULT_PROFILE, type BrowserRow, type BrowserRunState, type BrowserRunsEvent } from "../../shared/desktopHost.generated";
-import { MAX_LOG_LINE, RUN_CALL, RUN_LOG } from "./channels";
+import { MAX_LOG_LINE } from "./channels";
 import { Door, type DoorClient } from "./door";
+import { Gate } from "./gate";
 import { PageApi } from "./pageApi";
 import { callHelp, grantKey, leftOpen, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, namesToo, OWN_PROFILE, ownProfileName, pickFiles, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
 import { Runner } from "./runner";
 import { AgentTabs } from "./tabs";
-
-/** The person's hands on a run's tabs: shut while they have them. */
-class Gate {
-  private waiting: Promise<void> | null = null;
-  private release: (() => void) | null = null;
-
-  shut(): void {
-    this.waiting ??= new Promise<void>((r) => {
-      this.release = r;
-    });
-  }
-
-  open(): void {
-    const release = this.release;
-    this.waiting = null;
-    this.release = null;
-    release?.();
-  }
-
-  pass(): Promise<void> {
-    return this.waiting ?? Promise.resolve();
-  }
-}
 
 interface Run {
   id: string;
@@ -159,7 +137,6 @@ export function browserRunsConfirm(shell: Shell): (agent: string, profile: RunPr
 
 export class BrowserRuns {
   private readonly runs = new Map<string, Run>();
-  private readonly byRunner = new Map<WebContents, Run>();
   private readonly allowed = new Set<string>();
   private readonly refused = new Set<string>();
   /** One question at a time. */
@@ -183,18 +160,13 @@ export class BrowserRuns {
       (c, ms) => this.tabs.fileAsk(c, ms),
     );
     this.door = new Door({
+      name: "browser",
       home: o.home,
       data: o.data,
       windows: o.windows,
       app: shell.version,
       request: (client, req) => this.request(client, req),
       gone: (client) => this.gone(client),
-    });
-    // The runners' pages: a call is answered only for the run it belongs to.
-    ipcMain.handle(RUN_CALL, (e, json) => this.call(e.sender, json));
-    ipcMain.on(RUN_LOG, (e, text) => {
-      const run = this.byRunner.get(e.sender);
-      if (run && typeof text === "string") this.log(run, text);
     });
   }
 
@@ -366,9 +338,12 @@ export class BrowserRuns {
       run.profile = own;
     }
     run.timer = setTimeout(() => this.end(run, { ok: false, error: "timeout" }), req.timeout_ms);
-    const runner = new Runner((why) => this.end(run, { ok: false, error: "crashed", message: why }));
+    const runner = new Runner({
+      call: (json) => this.call(run, json),
+      log: (text) => this.log(run, text),
+      gone: (why) => this.end(run, { ok: false, error: "crashed", message: why }),
+    });
     run.runner = runner;
-    this.byRunner.set(runner.contents, run);
     this.tell(run);
     client.send({ ev: "state", run: run.id, state: run.state });
     log("browser run started");
@@ -412,11 +387,7 @@ export class BrowserRuns {
     if (run.ended) return;
     run.ended = true;
     if (run.timer) clearTimeout(run.timer);
-    const runner = run.runner;
-    if (runner) {
-      this.byRunner.delete(runner.contents);
-      runner.close();
-    }
+    run.runner?.close();
     run.gate.open();
     for (const c of run.tabs) this.tabs.release(c);
     this.runs.delete(run.id);
@@ -473,9 +444,8 @@ export class BrowserRuns {
 
   // ── the program ───────────────────────────────────────────────────────────
 
-  private async call(sender: WebContents, json: unknown): Promise<string> {
-    const run = this.byRunner.get(sender);
-    if (!run || run.ended) return JSON.stringify({ error: "ended" });
+  private async call(run: Run, json: unknown): Promise<string> {
+    if (run.ended) return JSON.stringify({ error: "ended" });
     const call = readRunCall(json);
     if (!call) return JSON.stringify({ error: "call", message: callHelp(json) });
     try {
