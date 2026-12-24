@@ -12,18 +12,13 @@
 //           runner, 12-22); and SC_MAXIMIZE past Electron, which drops it for a
 //           see-through window.
 //   shadow  a layered window the window owns: drawn only outside its shape and
-//           never in the mouse's way. Owned, so Windows minimizes it, takes it
-//           to another desktop and ends it with the window.
+//           never in the mouse's way. Owned, so Windows takes it to another
+//           desktop and ends it with the window.
 //   grip    the 8 px outside the edges, where every window of Windows resizes:
 //           a press there is handed to the window as one on its frame.
-//   glass   the title bar (src/main/windowsBar.ts, ops 12-23) stands behind the
-//           window's body and above it, narrower, with corners of its own, and
-//           what is behind it shows blurred: a window of just that shape
-//           (windowGlass.cc) stands right behind this one. Not owned — Windows
-//           keeps what a window owns in front of it.
 //
-// Flat (maximized, snapped, full screen) a window has no shadow and no grip, as
-// Windows does with its own, and the glass is square and as wide as it is.
+// Flat (maximized, snapped, full screen) a window has none of it, as Windows
+// does with its own.
 //
 // Node-API by hand, looked up in the running program: no headers to fetch and
 // no import library naming node.exe. Built by scripts/build-window-shape.mjs.
@@ -45,20 +40,22 @@
 #define SHADOW 36 /* how far the shadow reaches, in DIP */
 #define DROP 8    /* how far it falls */
 #define GRIP 8
+// Windows grows a window that is opened or put back into its place; the shadow
+// is another window, there at once, an empty frame ahead of it (linsky's PC
+// 12-23). It waits that out, then comes up over FADES steps.
+#define OPENS_MS 220
+#define FADE_MS 16
+#define FADES 8
 
 typedef struct Shape {
-  HWND win, shadow, grip, glass;
+  HWND win, shadow, grip;
   WNDPROC was;
-  HWINEVENTHOOK cloaks;
   double corner; // DIP
-  // The title bar: how much of it shows, how much narrower each side, its
-  // corner. No height, no bar.
-  double barH, barSide, barCorner; // DIP
-  RECT glassAt; // the glass's shape now: its size, its corner
   // What the shadow's picture and the grip's region were made for.
   int w, h, r;
   UINT dpi;
-  bool up;
+  int seen; // how far the shadow is up, of FADES; it's on its way there while `coming`
+  bool coming;
   struct Shape* next;
 } Shape;
 
@@ -67,7 +64,7 @@ static HINSTANCE self;
 
 static Shape* find(HWND h) {
   for (Shape* s = shapes; s; s = s->next)
-    if (s->win == h || s->shadow == h || s->grip == h || s->glass == h) return s;
+    if (s->win == h || s->shadow == h || s->grip == h) return s;
   return NULL;
 }
 
@@ -107,20 +104,7 @@ static float outside(float x, float y, float w, float h, float r) {
   return sqrtf(ax * ax + ay * ay) + (in < 0 ? in : 0) - r;
 }
 
-/** The title bar in px in a window of dpi: how much shows, how narrower, its corner. */
-typedef struct Bar {
-  int h, side, r;
-} Bar;
-static Bar bar(const Shape* s, UINT dpi) { return (Bar){px(s->barH, dpi), px(s->barSide, dpi), px(s->barCorner, dpi)}; }
-
-/** How far (x, y) is outside a w×h window: its body, and the bar above it. */
-static float beyond(float x, float y, int w, int h, int r, Bar b) {
-  float body = outside(x, y - b.h, (float)w, (float)(h - b.h), (float)r);
-  if (!b.h) return body;
-  // Its lower end is behind the body.
-  float top = outside(x - b.side, y, (float)(w - 2 * b.side), (float)(b.h + r + 2 * b.r), (float)b.r);
-  return top < body ? top : body;
-}
+static BLENDFUNCTION seen(const Shape* s) { return (BLENDFUNCTION){AC_SRC_OVER, 0, (BYTE)(255 * s->seen / FADES), AC_SRC_ALPHA}; }
 
 static void paint(Shape* s, int w, int h, int r, UINT dpi) {
   int m = px(SHADOW + DROP, dpi), W = w + 2 * m, H = h + 2 * m;
@@ -129,17 +113,16 @@ static void paint(Shape* s, int w, int h, int r, UINT dpi) {
   HBITMAP bmp = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, (void**)&bits, NULL, 0);
   if (!bmp) return;
   float reach = (float)px(SHADOW, dpi), drop = (float)px(DROP, dpi), line = (float)dpi / 96;
-  Bar b = bar(s, dpi);
   // Black only, so the picture is its alpha; zeroed by Windows where untouched.
   for (int y = 0; y < H; y++) {
-    bool band = y >= m + b.h + r && y < m + h - r;
+    bool band = y >= m + r && y < m + h - r;
     for (int x = 0; x < W; x++) {
       if (band && x == m) x = m + w; // the window itself
       float fx = x + 0.5f - m, fy = y + 0.5f - m;
-      float d = beyond(fx, fy, w, h, r, b);
+      float d = outside(fx, fy, (float)w, (float)h, (float)r);
       if (d <= -0.5f) continue;
       float cover = d >= 0.5f ? 1 : d + 0.5f; // the window's own edge covers the rest
-      float t = 1 - beyond(fx, fy - drop, w, h, r, b) / reach;
+      float t = 1 - outside(fx, fy - drop, (float)w, (float)h, (float)r) / reach;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       float a = 0.26f * t * t * t;
       if (d < line) a += 0.16f * (1 - a);
@@ -150,7 +133,7 @@ static void paint(Shape* s, int w, int h, int r, UINT dpi) {
   HGDIOBJ old = SelectObject(dc, bmp);
   POINT zero = {0, 0};
   SIZE size = {W, H};
-  BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+  BLENDFUNCTION blend = seen(s);
   UpdateLayeredWindow(s->shadow, NULL, NULL, &size, dc, &zero, 0, &blend, ULW_ALPHA);
   SelectObject(dc, old);
   DeleteDC(dc);
@@ -161,63 +144,23 @@ static void ring(Shape* s, int w, int h, int r, UINT dpi) {
   int g = px(GRIP, dpi);
   // Square outside: a corner is reached for where the window's bounds end, too.
   HRGN out = CreateRectRgn(0, 0, w + 2 * g, h + 2 * g);
-  Bar b = bar(s, dpi);
-  HRGN in = CreateRoundRectRgn(g, g + b.h, g + w + 1, g + h + 1, 2 * r, 2 * r);
+  HRGN in = CreateRoundRectRgn(g, g, g + w + 1, g + h + 1, 2 * r, 2 * r);
   CombineRgn(out, out, in, RGN_DIFF);
   DeleteObject(in);
-  if (b.h) {
-    in = CreateRoundRectRgn(g + b.side, g, g + w - b.side + 1, g + b.h + r + 2 * b.r, 2 * b.r, 2 * b.r);
-    CombineRgn(out, out, in, RGN_DIFF);
-    DeleteObject(in);
-  }
   SetWindowRgn(s->grip, out, FALSE); // the window's from here
 }
 
-/** On another of Windows' desktops: "visible" all the same. */
-static bool cloaked(HWND h) {
-  DWORD on = 0;
-  return SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &on, sizeof on)) && on;
-}
-
-static void (*glassShape)(HWND, int, int, int);
-
-/** The glass right behind the window's title bar, or away with it. */
-static void lay(Shape* s) {
-  HWND h = s->win;
-  if (!s->glass) return;
-  if (!(s->barH > 0) || !IsWindowVisible(h) || IsIconic(h) || cloaked(h)) {
-    ShowWindow(s->glass, SW_HIDE);
-    return;
-  }
-  UINT dpi = GetDpiForWindow(h);
-  Bar b = bar(s, dpi);
-  // Maximized the window's bounds hang over the screen's edges.
-  RECT c;
-  GetClientRect(h, &c);
-  MapWindowPoints(h, NULL, (POINT*)&c, 2);
-  bool square = s->corner <= 0 || flat(h);
-  int side = square ? 0 : b.side, r = square ? 0 : b.r;
-  int w = c.right - c.left - 2 * side, t = b.h + (square ? 0 : px(s->corner, dpi));
-  RECT at = {w, t, r, 0};
-  if (!EqualRect(&at, &s->glassAt)) {
-    s->glassAt = at;
-    glassShape(s->glass, w, t, r);
-  }
-  SetWindowPos(s->glass, h, c.left + side, c.top, w, t, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-}
-
-/** The shadow, the grip and the glass where the window is now, or away with it. */
+/** The shadow and the grip where the window is now, or away with it. */
 static void follow(Shape* s) {
   HWND h = s->win;
-  lay(s);
   bool up = s->corner > 0 && IsWindowVisible(h) && !IsIconic(h) && !flat(h);
   const UINT quiet = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
   if (!up) {
-    if (s->up) {
-      ShowWindow(s->shadow, SW_HIDE);
-      ShowWindow(s->grip, SW_HIDE);
-    }
-    s->up = false;
+    KillTimer(s->shadow, 1);
+    s->coming = false;
+    s->seen = 0;
+    ShowWindow(s->shadow, SW_HIDE);
+    ShowWindow(s->grip, SW_HIDE);
     return;
   }
   RECT b;
@@ -235,11 +178,23 @@ static void follow(Shape* s) {
     paint(s, w, t, r, dpi);
     ring(s, w, t, r, dpi);
   }
-  if (!s->up) {
+  if (!s->seen && !s->coming) s->coming = SetTimer(s->shadow, 1, OPENS_MS, NULL) != 0;
+  if (!IsWindowVisible(s->grip)) ShowWindow(s->grip, SW_SHOWNOACTIVATE);
+}
+
+/** One step of the shadow coming up. */
+static void rise(Shape* s) {
+  if (!s->coming) return;
+  s->seen++;
+  BLENDFUNCTION blend = seen(s);
+  UpdateLayeredWindow(s->shadow, NULL, NULL, NULL, NULL, NULL, 0, &blend, ULW_ALPHA);
+  if (s->seen == 1) {
     ShowWindow(s->shadow, SW_SHOWNOACTIVATE);
-    ShowWindow(s->grip, SW_SHOWNOACTIVATE);
-    s->up = true;
+    SetTimer(s->shadow, 1, FADE_MS, NULL);
   }
+  if (s->seen < FADES) return;
+  s->coming = false;
+  KillTimer(s->shadow, 1);
 }
 
 /** What Windows keeps under the page, see-through: GDI's black has no alpha. */
@@ -248,13 +203,6 @@ static void clear(HWND h) {
   RECT r;
   if (dc && GetClientRect(h, &r)) FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
   if (dc) ReleaseDC(h, dc);
-}
-
-/** The window went to another of Windows' desktops, or came back: neither moves it. */
-static void CALLBACK onCloak(HWINEVENTHOOK hook, DWORD ev, HWND h, LONG object, LONG child, DWORD thread, DWORD at) {
-  (void)hook, (void)ev, (void)child, (void)thread, (void)at;
-  Shape* s = object == OBJID_WINDOW ? find(h) : NULL;
-  if (s && s->win == h) lay(s);
 }
 
 static LRESULT CALLBACK onWindow(HWND h, UINT msg, WPARAM w, LPARAM l) {
@@ -277,8 +225,6 @@ static LRESULT CALLBACK onWindow(HWND h, UINT msg, WPARAM w, LPARAM l) {
         break;
       }
     SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)was);
-    if (s->cloaks) UnhookWinEvent(s->cloaks);
-    if (s->glass) DestroyWindow(s->glass);
     free(s); // the two it owned went before it
     return CallWindowProcW(was, h, msg, w, l);
   }
@@ -312,6 +258,15 @@ static LRESULT CALLBACK onOwned(HWND h, UINT msg, WPARAM w, LPARAM l) {
     }
     if (msg == WM_NCLBUTTONDBLCLK || msg == WM_NCRBUTTONDOWN || msg == WM_NCRBUTTONUP) return 0;
   }
+  if (msg == WM_TIMER && s && h == s->shadow) {
+    rise(s);
+    return 0;
+  }
+  // Minimized and back, Windows hides and shows what the window owns by itself,
+  // the latter after the window is back and whatever it is back as: the frame of
+  // the floating window over the maximized one, and on the desktop once that is
+  // put away (linsky's PC 12-23). When these two show is `follow`'s alone.
+  if (msg == WM_SHOWWINDOW && l) return 0;
   if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
   return DefWindowProcW(h, msg, w, l);
 }
@@ -354,25 +309,6 @@ static bool dress(HWND h) {
   return s->shadow && s->grip;
 }
 
-/** A glass of windowGlass.cc's, where that module is loaded and Windows can. */
-static HWND makeGlass(void) {
-  HMODULE m = GetModuleHandleW(L"windowGlass.node");
-  HWND (*make)(void) = m ? (HWND(*)(void))(void*)GetProcAddress(m, "mafoldGlass") : NULL;
-  glassShape = m ? (void (*)(HWND, int, int, int))(void*)GetProcAddress(m, "mafoldGlassShape") : NULL;
-  return make && glassShape ? make() : NULL;
-}
-
-/** The bar's height, side and corner; the glass made the first time there is one. */
-static void dressBar(Shape* s, double h, double side, double corner) {
-  s->barH = h, s->barSide = side, s->barCorner = corner;
-  if (h > 0 && !s->glass) {
-    s->glass = makeGlass();
-    if (s->glass) s->cloaks = SetWinEventHook(0x8017 /* EVENT_OBJECT_CLOAKED */, 0x8018, NULL, onCloak, GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
-  }
-  s->w = 0; // the shadow and the grip anew
-  follow(s);
-}
-
 // ── Node-API ──
 
 typedef struct napi_env__* napi_env;
@@ -392,15 +328,13 @@ typedef napi_value (*napi_callback)(napi_env, napi_callback_info);
 #define DECLARE(name, args) static int(*name) args;
 NAPI(DECLARE)
 
-/** (handle, …`count` numbers): `handle` is BaseWindow.getNativeWindowHandle(). */
-static HWND window(napi_env env, napi_callback_info info, double* n, size_t count) {
-  size_t argc = 4, length = 0;
-  napi_value argv[4];
+/** (handle, number?): `handle` is BaseWindow.getNativeWindowHandle(). */
+static HWND window(napi_env env, napi_callback_info info, double* n) {
+  size_t argc = 2, length = 0;
+  napi_value argv[2];
   void* data = NULL;
   if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) || argc < 1 || napi_get_buffer_info(env, argv[0], &data, &length) || length != sizeof(HWND)) return NULL;
-  if (argc < 1 + count) return NULL;
-  for (size_t i = 0; i < count; i++)
-    if (napi_get_value_double(env, argv[1 + i], n + i)) return NULL;
+  if (n && (argc < 2 || napi_get_value_double(env, argv[1], n))) return NULL;
   HWND h = *(HWND*)data;
   return IsWindow(h) && GetWindowThreadProcessId(h, NULL) == GetCurrentThreadId() ? h : NULL;
 }
@@ -413,24 +347,16 @@ static napi_value yes(napi_env env, bool v) {
 /** cut(handle, corner): dressed, with the shadow of that corner; 0 for none. */
 static napi_value jsCut(napi_env env, napi_callback_info info) {
   double corner = 0;
-  HWND h = window(env, info, &corner, 1);
+  HWND h = window(env, info, &corner);
   if (!h || !dress(h)) return yes(env, false);
   Shape* s = find(h);
   s->corner = corner;
   follow(s);
   return yes(env, true);
 }
-/** bar(handle, height, side, corner): of a window `cut` has dressed; height 0 for none. */
-static napi_value jsBar(napi_env env, napi_callback_info info) {
-  double n[3];
-  HWND h = window(env, info, n, 3);
-  Shape* s = h ? find(h) : NULL;
-  if (s) dressBar(s, n[0], n[1], n[2]);
-  return yes(env, s && (s->glass || n[0] <= 0));
-}
 /** flat(handle): 2 maximized, 1 snapped or full screen, 0 neither. */
 static napi_value jsFlat(napi_env env, napi_callback_info info) {
-  HWND h = window(env, info, NULL, 0);
+  HWND h = window(env, info, NULL);
   napi_value r = NULL;
   napi_create_double(env, !h || !flat(h) ? 0 : IsZoomed(h) ? 2 : 1, &r);
   return r;
@@ -438,13 +364,13 @@ static napi_value jsFlat(napi_env env, napi_callback_info info) {
 /** zoom(handle, on): maximized / back, Windows' own way. */
 static napi_value jsZoom(napi_env env, napi_callback_info info) {
   double on = 0;
-  HWND h = window(env, info, &on, 1);
+  HWND h = window(env, info, &on);
   if (h) ShowWindow(h, on ? SW_MAXIMIZE : SW_RESTORE);
   return yes(env, h != NULL);
 }
 /** normal(handle): [x, y, width, height] it goes back to, in screen pixels. */
 static napi_value jsNormal(napi_env env, napi_callback_info info) {
-  HWND h = window(env, info, NULL, 0);
+  HWND h = window(env, info, NULL);
   WINDOWPLACEMENT p = {.length = sizeof p};
   MONITORINFO m = {.cbSize = sizeof m};
   if (!h || !GetWindowPlacement(h, &p) || !GetMonitorInfoW(MonitorFromRect(&p.rcNormalPosition, MONITOR_DEFAULTTONEAREST), &m)) return yes(env, false);
@@ -469,7 +395,7 @@ __declspec(dllexport) napi_value napi_register_module_v1(napi_env env, napi_valu
   const struct {
     const char* name;
     napi_callback fn;
-  } fns[] = {{"cut", jsCut}, {"bar", jsBar}, {"flat", jsFlat}, {"zoom", jsZoom}, {"normal", jsNormal}};
+  } fns[] = {{"cut", jsCut}, {"flat", jsFlat}, {"zoom", jsZoom}, {"normal", jsNormal}};
   for (size_t i = 0; i < sizeof fns / sizeof *fns; i++) {
     napi_value f;
     if (!napi_create_function(env, fns[i].name, (size_t)-1, fns[i].fn, NULL, &f)) napi_set_named_property(env, exports, fns[i].name, f);

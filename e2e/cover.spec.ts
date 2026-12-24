@@ -13,14 +13,11 @@ import { writeFileSync } from "node:fs";
 
 import { expect, test, type ElectronApplication } from "@playwright/test";
 
-import { WINDOWS_BAR } from "../src/main/windowsBarPlan";
 import { APP_GROUND } from "../src/shared/appGround.generated";
 import { loadingFrame } from "../src/shared/loadingFrame.generated";
 import { LOADING_ICON_URI } from "../src/shared/loadingIcon.generated";
 import { launch, mainPage, start, startOrigins, windowPages, type Origins } from "./fixtures";
 
-/** Windows 的窗口顶上自己的标题栏有多高。 */
-const HEAD = process.platform === "win32" ? WINDOWS_BAR.height : 0;
 const HIDDEN_ARG = "--hidden"; // autostart.ts(它 import electron,这里加载不了)
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -35,18 +32,18 @@ const state = (app: ElectronApplication) =>
     return { shown: !!w && w.isVisible(), cover: h ? h.coverUp() : null };
   });
 
-/** 盖层盖满了窗口的内容区就是 "fills";不然把两边的尺寸交出来看。Windows 上它在标题栏下面(windowsBar.ts)。 */
+/** 盖层盖满了窗口的内容区就是 "fills";不然把两边的尺寸交出来看。 */
 const coverFit = (app: ElectronApplication) =>
-  app.evaluate(({ BaseWindow }, head) => {
+  app.evaluate(({ BaseWindow }) => {
     const [width, height] = BaseWindow.getAllWindows()[0].getContentSize();
     const b = (globalThis as unknown as { __mafoldTest: Hooks }).__mafoldTest.coverBounds();
-    return b && b.x === 0 && b.y === head && b.width === width && b.height === height - head ? "fills" : { cover: b, content: [width, height] };
-  }, HEAD);
+    return b && b.x === 0 && b.y === 0 && b.width === width && b.height === height ? "fills" : { cover: b, content: [width, height] };
+  });
 
 const contentSize = (app: ElectronApplication) => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getContentSize());
 
-/** Windows: the window's title bar is a view of its own, and what is under the
- *  page another with no page in it (src/main/frame.ts) — counted in none of these. */
+/** Windows: while the page draws none, the window's three buttons are a view of
+ *  their own over it (src/main/windowsBar.ts) — counted in none of these. */
 const windowsOf = (app: ElectronApplication) => windowPages(app).length;
 
 /** 主窗口上除了页面那层,还挂着几层子视图。主窗口是 BaseWindow,页面是它根视图底下的一层
@@ -58,7 +55,7 @@ const coverViews = (app: ElectronApplication) =>
     const w = BaseWindow.getAllWindows()[0];
     const page = (globalThis as unknown as { __mafoldTest: { page(): Electron.WebContents } }).__mafoldTest.page();
     const contents = w.contentView.children.map((v) => (v as Electron.WebContentsView).webContents);
-    return contents.filter((c) => c && c !== page && !c.getURL().includes("window-lights.invalid")).length;
+    return contents.filter((c) => c !== page && !c.getURL().includes("window-lights.invalid")).length;
   });
 
 /** 键盘焦点在哪:窗口本身、主窗口的页面、盖层(没有盖层时 null)。 */
@@ -162,7 +159,8 @@ test("页面还在路上:窗口当场出来,盖着网页第一帧那一张;页�
 
   // 盖满窗口的内容区,是窗口上挂着的那一层子视图。
   await expect.poll(() => coverFit(s.app)).toBe("fills");
-  expect(await coverViews(s.app)).toBe(1);
+  // (Windows:那三个按钮的一层刚起时还没有地址,认不出来,等它。)
+  await expect.poll(() => coverViews(s.app)).toBe(1);
 
   // 画的是网页第一帧那一张:loadingFrame 生成副本的样式和元素、App 的两档底色、内嵌的那份图。
   // 那层的地址是它已提交的那份文档的:它的渲染进程刚起、还没提交时是空的(CI 上

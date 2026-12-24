@@ -70,10 +70,8 @@ test("the main page hands the Desk a link: its window comes up, knows it is the 
   await expect.poll(deskOpen).toBe(true);
   const desk = await deskPage();
   expect(await desk.evaluate(() => mafoldHost.desk)).toBe(true);
-  // Only the Desk's caps, of those this computer offers at all. Its page draws
-  // its lights on Windows too; the main window's has none to draw there.
+  // Only the Desk's caps, of those this computer offers at all.
   const offered = await l.page.evaluate(() => mafoldHost.caps);
-  if (process.platform === "win32") offered.push("window-controls");
   expect(await desk.evaluate(() => [...mafoldHost.caps].sort())).toEqual(DESK_WINDOW_CAPS.filter((c) => offered.includes(c)).sort());
   // The link waited for the page to listen; it comes once, as sent.
   await listen(desk);

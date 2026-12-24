@@ -25,7 +25,6 @@ import { app, BrowserWindow, nativeTheme, screen, type Rectangle, type WebConten
 import { cascadedBounds, CHAT_WINDOW_SIZE, CHAT_WINDOWS_FILE, chatWindowKey, CONV_WINDOW_SIZE, droppedBounds, readChatWindows, remembered, writeChatWindows, type ChatTarget, type SavedChatWindow } from "./chatWindowPlan";
 import { FOLD_MS, ghost, GROW_MS, ROW_RADIUS, stillMotion, type Flight } from "./chatWindowFold";
 import { capsFor, NATIVE_TRAFFIC_POSITION, ownChrome, type Point } from "./chrome";
-import { lightLabels, ShellLights } from "./shellLights";
 import { attachContextMenu } from "./contextMenu";
 import { log, redact } from "./log";
 import { restoreZoom, zoomOnWheel } from "./pageZoom";
@@ -36,6 +35,7 @@ import type { Shell } from "./shell";
 import { offlinePage, offlineUrl, ground, pageWebPreferences } from "./window";
 import { CLEAR, cutFor, readWindowCorners, type WindowCut } from "./windowCorners";
 import { fit, MIN_SIZE, type Bounds } from "./windowState";
+import { dressWithBar } from "./windowsBar";
 import { ALL_CHANNEL, CHAT_WINDOW_CAPS, IPC, WINDOW_CORNER, type PageRect } from "../shared/desktopHost.generated";
 
 /** How long the main page has to say where a row is before the window just goes. */
@@ -281,7 +281,7 @@ export class ChatWindows {
       icon: mac ? undefined : resourcePath("icon-256.png"),
       // macOS: no title bar — the page draws the lights at the head of its
       // list; until it does, the system's sit in the same slot.
-      // Windows: the same, the shell's own until then (shellLights.ts).
+      // Windows: its three buttons, the shell's own until then (windowsBar.ts).
       ...(ownChrome(this.os) ? { titleBarStyle: "hidden" as const } : {}),
       ...(mac ? { trafficLightPosition: NATIVE_TRAFFIC_POSITION } : {}),
       webPreferences: {
@@ -290,7 +290,6 @@ export class ChatWindows {
       },
     });
     const page = win.webContents;
-    if (this.os === "windows") new ShellLights(win, page, lightLabels(shell));
     this.windows.set(key, win);
     this.note(target, win, true);
     this.tell();
@@ -329,6 +328,14 @@ export class ChatWindows {
       cut(win, radius);
     };
     corner(WINDOW_CORNER);
+    if (this.os === "windows") {
+      const say = dressWithBar(win, page, shell, (state) => {
+        if (!page.isDestroyed()) page.send(IPC.event, { name: "window", payload: state });
+      });
+      page.ipc.on(IPC.subscribe, (_e, name) => {
+        if (name === "window") say();
+      });
+    }
 
     // Full screen takes the page's lights away, as in the main window (window.ts).
     if (mac) {

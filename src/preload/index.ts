@@ -384,7 +384,7 @@ if (webOrigin && window.location.origin === webOrigin) {
         });
       }
       if (name === "window" || name === "desk-window") {
-        return subscribe(name, (p) => (cb as unknown as (s: WindowState) => void)(p === "hidden" ? { fullscreen: false, hidden: true } : { fullscreen: p === "fullscreen" }));
+        return subscribe(name, (p) => (cb as unknown as (s: WindowState) => void)(p === "hidden" ? { fullscreen: false, hidden: true } : { fullscreen: p === "fullscreen", ...(p === "maximized" ? { square: true, maximized: true } : p === "snapped" ? { square: true } : null) }));
       }
       if (name === "notify-permission") {
         return subscribe(name, (p) => {

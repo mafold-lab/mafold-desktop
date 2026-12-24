@@ -13,7 +13,8 @@ import { badgePng, badgeSize, badgeText, encodePng, renderBadge } from "../src/m
 import { SiteGrants } from "../src/main/siteGrants";
 import { fit, MAC_MIN_SIZE, MIN_SIZE, minSizeFor } from "../src/main/windowState";
 import { nextZoom, readSavedZoom, saveZoom } from "../src/main/zoom";
-import { arrangedBounds, capsFor, framePlan, LIGHT, mainCapsFor, NATIVE_TRAFFIC_POSITION, TITLE_BAR, TRAFFIC_PILL } from "../src/main/chrome";
+import { CHAT_WINDOW_CAPS, DESK_WINDOW_CAPS } from "../src/shared/desktopHost.generated";
+import { arrangedBounds, capsFor, framePlan, NATIVE_LIGHTS_W, NATIVE_TRAFFIC_POSITION, TITLE_BAR, TRAFFIC_PILL } from "../src/main/chrome";
 import { notifySettingsUrl, parsePermission } from "../src/main/notifyPermission";
 import { APP_ID } from "../src/main/config";
 import { WINDOW_CORNER } from "../src/shared/desktopHost.generated";
@@ -325,16 +326,17 @@ describe("page zoom, Chrome's way", () => {
 });
 
 describe("window chrome (macOS)", () => {
-  it("offers drawing the lights, and the bar they go in, on macOS and Windows (ops 12-21)", () => {
+  it("offers drawing the lights, and the bar they go in, on macOS; Windows' three buttons on Windows (ops 12-23)", () => {
     for (const cap of ["window-controls", "window-titlebar"] as const) {
       expect(capsFor("macos")).toContain(cap);
-      expect(capsFor("windows")).toContain(cap);
+      expect(capsFor("windows")).not.toContain(cap);
       expect(capsFor("linux")).not.toContain(cap);
     }
-    // …but not to Windows' main window: its title bar is the shell's (ops 12-23).
-    expect(capsFor("windows").filter((c) => !mainCapsFor("windows").includes(c)).sort()).toEqual(["window-controls", "window-titlebar"]);
-    expect(mainCapsFor("macos")).toEqual(capsFor("macos"));
-    expect(mainCapsFor("linux")).toEqual(capsFor("linux"));
+    for (const os of ["macos", "windows", "linux"] as const) expect(capsFor(os).includes("window-caption"), os).toBe(os === "windows");
+    // Every window of Windows' has them: a conversation's own and the Desk's too.
+    for (const caps of [CHAT_WINDOW_CAPS, DESK_WINDOW_CAPS]) for (const os of ["macos", "windows"] as const) {
+      expect(capsFor(os).filter((c) => caps.includes(c) && /^window-(controls|caption)$/.test(c)), os).toEqual([os === "macos" ? "window-controls" : "window-caption"]);
+    }
     expect(capsFor("windows")).toContain("daemon");
     // On Windows the green light only maximizes and restores.
     for (const cap of ["window-arrange", "window-corners"] as const) {
@@ -383,15 +385,6 @@ describe("window chrome (macOS)", () => {
       expect(framePlan(at, size).corner, JSON.stringify(at)).toBe(0);
     }
   });
-  it("on Windows the page sits below the title bar in every layout, full screen too, and is as round in each (ops 12-23)", () => {
-    const size = { width: 1440, height: 900 };
-    for (const layout of ["phone", "wide"] as const) {
-      expect(framePlan({ layout, fullscreen: false, corners: true, head: 22 }, size)).toMatchObject({ bar: false, page: { x: 0, y: 22, width: 1440, height: 878 }, corner: WINDOW_CORNER });
-      expect(framePlan({ layout, fullscreen: true, corners: true, head: 22 }, size)).toMatchObject({ bar: false, page: { y: 22 }, corner: 0 });
-      // A clip filling the screen has nothing over it.
-      expect(framePlan({ layout, fullscreen: true, corners: true, head: 0 }, size)).toMatchObject({ bar: false, page: { x: 0, y: 0, width: 1440, height: 900 } });
-    }
-  });
   it("takes the corner the page asks for over the list's, only where it cuts one (the tabs' 10, ops 12-21)", () => {
     const size = { width: 1440, height: 900 };
     expect(framePlan({ layout: "wide", fullscreen: false, corners: true, asked: 10 }, size).corner).toBe(10);
@@ -429,9 +422,10 @@ describe("window chrome (macOS)", () => {
     expect(arrangedBounds("tile-right", { x: -1920, y: 0, width: 1920, height: 1055 }, cur)).toEqual({ x: -960, y: 0, width: 960, height: 1055 });
   });
   it("puts the system's lights inside mafold-mac's pill slot", () => {
-    // the three buttons span ~54×16 from this corner
-    expect(NATIVE_TRAFFIC_POSITION.x).toBeGreaterThanOrEqual(TRAFFIC_PILL.left);
-    expect(NATIVE_TRAFFIC_POSITION.x + 3 * LIGHT.size + 2 * LIGHT.gap).toBeLessThanOrEqual(TRAFFIC_PILL.left + TRAFFIC_PILL.width);
+    // as far in from the slot's left side as from its right
+    const left = NATIVE_TRAFFIC_POSITION.x - TRAFFIC_PILL.left;
+    expect(left).toBeGreaterThanOrEqual(0);
+    expect(TRAFFIC_PILL.width - left - NATIVE_LIGHTS_W).toBe(left);
     expect(NATIVE_TRAFFIC_POSITION.y + 8).toBe(TRAFFIC_PILL.top + TRAFFIC_PILL.height / 2);
   });
 });

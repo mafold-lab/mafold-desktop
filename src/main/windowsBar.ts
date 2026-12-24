@@ -1,84 +1,53 @@
-// The main window's title bar on Windows (ops 12-23): a strip behind the page,
-// showing above it (measures and document: windowsBarPlan.ts). frame.ts puts
-// the page a bar lower in both layouts, so the page draws no lights and makes
-// room for nothing; the window's shape and the blur of what's behind the strip
-// are windowCorners.ts's and native/windowShape.c's.
-//
-// A static picture like the phone layout's bar on macOS: no script, no preload.
-// Dragging it moves the window, a double-click maximizes it.
+// A window's three buttons on Windows while no page draws them (measures
+// and document: windowsBarPlan.ts): a clear strip over the page's top, as wide
+// as the window, that drags it. Up and away with what the page says
+// (shellLights.ts). The main window's, a conversation's own and the Desk's.
 
-import { readFileSync } from "node:fs";
-import { WebContentsView, type BaseWindow, type WebContents } from "electron";
+import type { BaseWindow, WebContents } from "electron";
 
-import { log } from "./log";
-import { staticPath } from "./paths";
-import { wireLights } from "./shellLights";
-import type { LightLabels } from "./shellLightsPlan";
-import { barCss, barDocument, unreadIn, WINDOWS_BAR, type BarState } from "./windowsBarPlan";
+import type { Shell } from "./shell";
+import { lightLabels, ShellLights } from "./shellLights";
+import { slotNoDrag, type LightLabels } from "./shellLightsPlan";
+import { onFlat } from "./windowCorners";
+import { barCss, barDocument, WINDOWS_BAR, type BarState } from "./windowsBarPlan";
 
-const logo = (): string => {
-  try {
-    return `data:image/svg+xml;base64,${readFileSync(staticPath("logo.svg")).toString("base64")}`;
-  } catch (e) {
-    log("the title bar has no logo:", e);
-    return "data:,";
-  }
-};
+/** Takes the buttons out of a document's own drag region; both places ✕ can end
+ *  at, round and flat. */
+export const barNoDragCss = (zoom = 1, height: number = WINDOWS_BAR.height): string =>
+  slotNoDrag({ right: 0, top: 0, width: 3 * WINDOWS_BAR.button + WINDOWS_BAR.right, height }, zoom);
 
-export class WindowsBar {
-  readonly view: WebContentsView;
-  private state: BarState = { unread: "", flat: false, zoomed: false };
-  /** The style sheet in the document now, and what it says. */
-  private key: Promise<string | null> = Promise.resolve(null);
-  private said = "";
-  private ready = false;
-
-  constructor(
-    private readonly win: BaseWindow,
-    page: WebContents,
-    labels: LightLabels,
-  ) {
-    this.view = new WebContentsView({
-      webPreferences: { javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false, webSecurity: true, spellcheck: false },
+class WindowsBar extends ShellLights {
+  constructor(win: BaseWindow, page: WebContents, labels: LightLabels, height: number) {
+    super(win, page, {
+      url: barDocument(labels, height),
+      bounds: () => ({ x: 0, y: 0, width: win.contentView.getBounds().width, height }),
+      noDragCss: (zoom) => barNoDragCss(zoom, height),
     });
-    this.view.setBackgroundColor("#00000000");
-    const wc = this.view.webContents;
-    wireLights(wc, win, page);
-    win.once("closed", () => {
-      if (!wc.isDestroyed()) wc.close();
-    });
-    wc.on("did-finish-load", () => {
-      this.ready = true;
-      this.say();
-    });
-    void wc.loadURL(barDocument(labels, logo())).catch((err: unknown) => log("title bar failed to load:", String(err)));
+    win.contentView.on("bounds-changed", () => this.place());
+    this.tell({ flat: false, zoomed: false });
   }
 
-  /** Across the window, `flat` or not (maximized, snapped, full screen). */
-  place(width: number, flat: boolean): void {
-    if (this.win.isDestroyed()) return;
-    const side = flat ? 0 : WINDOWS_BAR.side;
-    this.view.setBounds({ x: side, y: 0, width: Math.max(0, width - 2 * side), height: WINDOWS_BAR.tall });
-    this.state = { ...this.state, flat, zoomed: this.win.isMaximized() || this.win.isFullScreen() };
-    this.say();
+  /** The window went flat, or round again. */
+  tell(state: BarState): void {
+    this.dress(barCss(state));
+    this.place();
   }
+}
 
-  /** The window's title changed (window.ts): the count in it. */
-  retitle(title: string): void {
-    this.state = { ...this.state, unread: unreadIn(title) };
-    this.say();
-  }
-
-  private say(): void {
-    const wc = this.view.webContents;
-    const css = barCss(this.state);
-    if (!this.ready || wc.isDestroyed() || css === this.said) return;
-    this.said = css;
-    // One after another: the new one in before the old one goes.
-    this.key = this.key.then(async (before) => {
-      const key = await wc.insertCSS(css);
-      if (before) await wc.removeInsertedCSS(before);
-      return key;
-    }).catch(() => null);
-  }
+/** Dresses `win` with them; after the window is cut (windowCorners.ts). `tell`:
+ *  the page's `window` event, whether the window is square and whether the
+ *  middle button puts it back, at every change. Returns what says it again, for
+ *  a page that starts to listen. `height`: the strip's, and the buttons'. */
+export function dressWithBar(win: BaseWindow, page: WebContents, shell: Shell, tell: (state: string) => void, height: number = WINDOWS_BAR.height): () => void {
+  const bar = new WindowsBar(win, page, lightLabels(shell), height);
+  let state = "";
+  onFlat(win, (flat) => {
+    const zoomed = flat && (win.isMaximized() || win.isFullScreen());
+    bar.tell({ flat, zoomed });
+    const next = zoomed ? "maximized" : flat ? "snapped" : "windowed";
+    if (next === state) return;
+    state = next;
+    tell(state);
+  });
+  return () => tell(state);
 }

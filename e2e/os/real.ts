@@ -54,10 +54,10 @@ export function run(cmd: string, args: string[], opts: { timeoutMs?: number; env
 }
 
 /** The main window (the first BaseWindow: the page, its title bar on macOS and
- *  the loading cover are views in it). */
-export function geometry(app: ElectronApplication): Promise<Geometry> {
-  return app.evaluate(({ BaseWindow, screen }) => {
-    const w = BaseWindow.getAllWindows()[0];
+ *  the loading cover are views in it), or the one with this id. */
+export function geometry(app: ElectronApplication, id?: number): Promise<Geometry> {
+  return app.evaluate(({ BaseWindow, screen }, id) => {
+    const w = id ? BaseWindow.fromId(id)! : BaseWindow.getAllWindows()[0];
     const d = screen.getDisplayMatching(w.getBounds());
     const content = w.getContentBounds();
     type Frame = { page: { x: number; y: number; width: number; height: number } | null };
@@ -65,13 +65,13 @@ export function geometry(app: ElectronApplication): Promise<Geometry> {
     return {
       bounds: w.getBounds(),
       content,
-      page: f ? { x: content.x + f.x, y: content.y + f.y, width: f.width, height: f.height } : content,
+      page: f && !id ? { x: content.x + f.x, y: content.y + f.y, width: f.width, height: f.height } : content,
       area: d.workArea,
       scale: d.scaleFactor,
       maximized: w.isMaximized(),
       minimized: w.isMinimized(),
     };
-  });
+  }, id);
 }
 
 /** Put the window at `width`×`height`, `inset` points from the work area's
@@ -97,22 +97,22 @@ export async function place(app: ElectronApplication, width: number, height: num
 /** A picture of the window as the OS composites it: macOS `screencapture -l`
  *  (the window by its CGWindowID, its shadow left off), Windows the screen
  *  under its bounds (System.Drawing; the window is put on top first). */
-export async function captureWindow(app: ElectronApplication, file: string): Promise<Outcome> {
+export async function captureWindow(app: ElectronApplication, file: string, id?: number): Promise<Outcome> {
   if (OS === "macos") {
-    const id = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getMediaSourceId());
-    const m = /^window:(\d+):/.exec(id);
-    if (!m) return { ok: false, notPermitted: false, reason: `no CGWindowID in media source id "${id}"` };
+    const source = await app.evaluate(({ BaseWindow }, id) => (id ? BaseWindow.fromId(id)! : BaseWindow.getAllWindows()[0]).getMediaSourceId(), id);
+    const m = /^window:(\d+):/.exec(source);
+    if (!m) return { ok: false, notPermitted: false, reason: `no CGWindowID in media source id "${source}"` };
     const r = await run("screencapture", ["-x", "-o", "-l", m[1], file], { timeoutMs: 20_000 });
     if (r.code !== 0 || !existsSync(file) || statSync(file).size === 0) return notPermitted(`screencapture -l ${m[1]}: exit ${r.code} ${r.err.trim()}`);
     return { ok: true, file };
   }
   if (OS === "windows") {
-    const g = await geometry(app);
-    await app.evaluate(({ BaseWindow }) => {
-      const w = BaseWindow.getAllWindows()[0];
+    const g = await geometry(app, id);
+    await app.evaluate(({ BaseWindow }, id) => {
+      const w = id ? BaseWindow.fromId(id)! : BaseWindow.getAllWindows()[0];
       w.setAlwaysOnTop(true);
       w.moveTop();
-    });
+    }, id);
     await new Promise((r) => setTimeout(r, 250));
     const px = (v: number) => Math.round(v * g.scale);
     const r = await powershell(
@@ -124,7 +124,7 @@ $g.CopyFromScreen([int]$env:X, [int]$env:Y, 0, 0, $b.Size)
 $b.Save($env:OUT, [System.Drawing.Imaging.ImageFormat]::Png)`,
       { X: String(px(g.bounds.x)), Y: String(px(g.bounds.y)), W: String(px(g.bounds.width)), H: String(px(g.bounds.height)), OUT: file },
     );
-    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].setAlwaysOnTop(false));
+    await app.evaluate(({ BaseWindow }, id) => (id ? BaseWindow.fromId(id)! : BaseWindow.getAllWindows()[0]).setAlwaysOnTop(false), id);
     if (r.code !== 0 || !existsSync(file)) return notPermitted(`CopyFromScreen: exit ${r.code} ${r.err.trim().slice(0, 400)}`);
     return { ok: true, file };
   }

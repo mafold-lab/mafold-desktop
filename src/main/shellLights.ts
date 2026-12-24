@@ -1,17 +1,17 @@
-// The window's lights while no page draws them, on Windows: a conversation's own
-// window and the Desk's (the main one has a title bar, windowsBar.ts). A window without
+// The window's buttons while no page draws them, on Windows (what they look
+// like: windowsBar.ts). A window without
 // the system's title bar has no system buttons there either (macOS keeps its
 // own, which the shell shows and hides: `setWindowButtonVisibility`). So
 // before the page has loaded, on the offline page, and after a renderer died,
 // the shell draws the three in the page's slot — a small view over the page —
 // and takes them away once the page says it draws them (bridge.ts).
 
-import { WebContentsView, type BaseWindow, type WebContents } from "electron";
+import { WebContentsView, type BaseWindow, type Rectangle, type WebContents } from "electron";
 
-import { TRAFFIC_PILL, type Os } from "./chrome";
+import type { Os } from "./chrome";
 import { log } from "./log";
 import type { Shell } from "./shell";
-import { lightAction, slotDocument, slotNoDragCss, type LightLabels } from "./shellLightsPlan";
+import { lightAction, type LightLabels } from "./shellLightsPlan";
 import { actOnWindow } from "./windowActions";
 
 export const lightLabels = (shell: Shell): LightLabels => ({
@@ -19,6 +19,14 @@ export const lightLabels = (shell: Shell): LightLabels => ({
   minimize: shell.strings.t("desktop.menu.minimize"),
   zoom: shell.strings.t("desktop.window.maximize"),
 });
+
+/** What stands in for the page's: its document, where it is in the window, and
+ *  what takes that place out of the page's own drag region. */
+export interface SlotLook {
+  url: string;
+  bounds(): Rectangle;
+  noDragCss(zoom: number): string;
+}
 
 /** A press on one of the shell's lights in `view` works the window; the view
  *  goes nowhere, opens nothing, and gives the keyboard back to the page. */
@@ -43,11 +51,14 @@ export class ShellLights {
   private wanted = true;
   /** The page's document has the slot out of its drag region, by this key. */
   private css: Promise<string | null> | null = null;
+  /** What the view wears over its document now (`dress`), and by which key. */
+  private worn = "";
+  private wornKey: Promise<string | null> = Promise.resolve(null);
 
   constructor(
     private readonly win: BaseWindow,
     private readonly page: WebContents,
-    private readonly labels: LightLabels,
+    private readonly look: SlotLook,
   ) {
     win.once("closed", () => this.takeDown());
     // A new document knows nothing of the slot, nor has it drawn any lights.
@@ -72,6 +83,30 @@ export class ShellLights {
     this.apply();
   }
 
+  /** Where they are, after the window changed size. */
+  protected place(): void {
+    if (this.view && !this.win.isDestroyed()) this.view.setBounds(this.look.bounds());
+  }
+
+  /** A style sheet over their document, in place of the last one. */
+  protected dress(css: string): void {
+    if (css === this.worn) return;
+    this.worn = css;
+    this.wear();
+  }
+
+  private wear(): void {
+    const wc = this.view?.webContents;
+    if (!wc || !this.worn || wc.isDestroyed() || wc.isLoading()) return;
+    const css = this.worn;
+    // One after another: the new one in before the old one goes.
+    this.wornKey = this.wornKey.then(async (before) => {
+      const key = await wc.insertCSS(css);
+      if (before) await wc.removeInsertedCSS(before);
+      return key;
+    }).catch(() => null);
+  }
+
   private apply(): void {
     if (this.win.isDestroyed()) return;
     const on = this.wanted;
@@ -86,10 +121,12 @@ export class ShellLights {
     });
     this.view = view;
     view.setBackgroundColor("#00000000");
-    view.setBounds({ x: TRAFFIC_PILL.left, y: TRAFFIC_PILL.top, width: TRAFFIC_PILL.width, height: TRAFFIC_PILL.height });
+    view.setBounds(this.look.bounds());
+    this.wornKey = Promise.resolve(null);
+    view.webContents.on("did-finish-load", () => this.wear());
     wireLights(view.webContents, this.win, this.page);
     this.win.contentView.addChildView(view);
-    void view.webContents.loadURL(slotDocument(this.labels)).catch((err: unknown) => log("window lights failed to load:", String(err)));
+    void view.webContents.loadURL(this.look.url).catch((err: unknown) => log("window lights failed to load:", String(err)));
   }
 
   private takeDown(): void {
@@ -104,7 +141,7 @@ export class ShellLights {
     const page = this.page;
     if (on === !!this.css || page.isDestroyed()) return;
     if (on) {
-      this.css = page.insertCSS(slotNoDragCss(page.getZoomFactor())).catch(() => null);
+      this.css = page.insertCSS(this.look.noDragCss(page.getZoomFactor())).catch(() => null);
       return;
     }
     const css = this.css;

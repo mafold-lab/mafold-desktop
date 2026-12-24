@@ -4,8 +4,8 @@
 // it, the shell draws a title bar of its own above the page — the system's
 // lights and the window's title — and the page, a bar shorter, draws no window
 // chrome at all, so no screen of it has to make room for any (frame.ts,
-// chrome.ts). Windows does the same (ops 12-21), the lights in the bar the
-// shell's own; Linux keeps the system's frame at every width. The
+// chrome.ts). On Windows the page runs to the top at every width and draws
+// Windows' three buttons in its own top strip (ops 12-23); Linux keeps the system's frame at every width. The
 // window goes down to 390×480 on every OS (windowState.ts; on macOS once the
 // page says it knows the bar). The real shell, the real web screens: the page is
 // mafold-web's window-lights harness with the English pack
@@ -41,7 +41,6 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { launch, startShots, type Launched } from "./fixtures";
 import { captureWindow, doubleClickAction, geometry, inputAccess, mouse, OS, place, pngSize, record, windowButtons, type Geometry, type Outcome, type Rect } from "./os/real";
-import { WINDOWS_BAR } from "../src/main/windowsBarPlan";
 
 const WEB_DIR = process.env.MAFOLD_DESKTOP_SHOTS_PAGE ?? join(__dirname, "web");
 const HAVE_PAGE = existsSync(join(WEB_DIR, "index.html")) && existsSync(join(WEB_DIR, "harness.js"));
@@ -57,9 +56,11 @@ type Size = (typeof SIZES)[number];
 const DARK_SIZES: readonly Size[] = SIZES;
 /** No title bar of the system's: the page draws the lights, or the shell's bar has them. */
 const OWN_CHROME = OS === "macos" || OS === "windows";
-/** Who draws them at that width: Windows' title bar is the shell's at every one
- *  (windowsBar.ts), macOS's lights are the page's in the wide layout. */
-const pageLights = (wide: boolean) => OS === "macos" && wide;
+/** Whether the page draws them at that width: Windows' three buttons at every
+ *  one, macOS's lights in the wide layout. */
+const pageDraws = (wide: boolean) => OS === "windows" || (OS === "macos" && wide);
+/** The page's own, and which of them is close and minimize. */
+const DRAWN = OS === "windows" ? { row: ".mf-caption button", close: 2, minimize: 0 } : { row: ".mf-wl-row button", close: 0, minimize: 1 };
 /** The web's desktop breakpoint (useIsDesktop): at 100% zoom, a window this
  *  wide has the chat list's head for the page's lights, and no shell bar. */
 const WIDE = 1024;
@@ -207,8 +208,8 @@ async function open(layout: Layout): Promise<Page> {
 /** What the page shows of the window's chrome, and the appearance it is in. */
 const pageState = (page: Page) =>
   page.evaluate(() => ({
-    // mafold-web WindowLights.tsx: drawn only for a shell offering `window-controls`.
-    drawsLights: !!document.querySelector(".mf-wl-row, .mf-window-lights"),
+    // mafold-web WindowLights.tsx: drawn only for a shell offering `window-controls` or `window-caption`.
+    drawsLights: !!document.querySelector(".mf-wl-row, .mf-window-lights, .mf-caption"),
     theme: document.body.dataset.theme ?? "auto",
   }));
 
@@ -323,11 +324,9 @@ async function shoot(size: Size, screens: Screen[]): Promise<string[]> {
   const wide = g.bounds.width >= WIDE;
   const bar = g.page.y - g.bounds.y;
   summary.titleBar[tag] = bar;
-  if (OS === "windows" && bar !== WINDOWS_BAR.height) problems.push(`the page starts ${bar} below the window's top at ${g.bounds.width} wide, not under the ${WINDOWS_BAR.height} title bar`);
-  if (OS === "macos" && wide && bar !== 0) problems.push(`a bar above the page at ${g.bounds.width} wide: it starts ${bar}pt below the window's top`);
+  if ((OS === "windows" || (OS === "macos" && wide)) && bar !== 0) problems.push(`a bar above the page at ${g.bounds.width} wide: it starts ${bar}pt below the window's top`);
   if (OS === "macos" && !wide && bar !== 32) problems.push(`the page starts ${bar}pt below the window's top at ${g.bounds.width} wide, not under a 32pt bar`);
-  // The page draws the lights in the wide layout only.
-  const lights = pageLights(wide);
+  const lights = pageDraws(wide);
   for (const screen of screens) {
     const base = `${prefix}-${size.width}-${screen.name}`;
     const rec: ShotRecord = { size: tag, screen: screen.name, window: "", page: "" };
@@ -414,9 +413,9 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
     const wide = width >= WIDE;
     // What drags the window, and what holds the lights: the shell's bar below
     // the breakpoint (the system's lights in it), the page's own above it.
-    const own = pageLights(wide);
+    const own = pageDraws(wide);
     const bar = own ? "the page's top strip" : "the title bar";
-    const lightsAre = own ? "the page's lights" : OS === "windows" ? "the title bar's buttons" : "the system's lights in the bar";
+    const lightsAre = own ? "the page's lights" : "the system's lights in the bar";
     let g = await place(l.app, width, 760, 120);
     const page = await open(SIGNED_IN);
     await settle(600);
@@ -431,35 +430,32 @@ test("real input on the window's chrome: the shell's bar at 390, the page's stri
       // Just after the phone layout (390 runs first): the page's own head is the
       // page's again, the me pill at its top under where the bar was — no bar
       // left behind to drag from.
-      const head = await inputReaches(page, g, [150, 24]);
-      add("the page's head takes the mouse (no bar left over it)", head.ok ? "ok" : "failed", head.ok ? "a move at (150,24) reached the page" : head.reason);
+      // Under Windows' strip the head starts 18 lower (28 down, 10 on macOS).
+      const at: [number, number] = [150, OS === "windows" ? 42 : 24];
+      const head = await inputReaches(page, g, at);
+      add("the page's head takes the mouse (no bar left over it)", head.ok ? "ok" : "failed", head.ok ? `a move at (${at}) reached the page` : head.reason);
     }
     // A point that drags: the middle of the shell's bar, clear of the lights;
-    // or the page's strip above its pill row (10pt tall), well right of them.
+    // or the page's strip above its pill row, clear of its buttons: they are at
+    // the left on macOS, the right 138 on Windows.
     const dragAt = (geo: Geometry): [number, number] =>
-      own ? [geo.page.x + 300, geo.page.y + 4] : [geo.bounds.x + Math.round(geo.bounds.width / 2), geo.bounds.y + Math.round((geo.page.y - geo.bounds.y) / 2)];
+      own ? [geo.page.x + (OS === "windows" ? 150 : 300), geo.page.y + 4] : [geo.bounds.x + Math.round(geo.bounds.width / 2), geo.bounds.y + Math.round((geo.page.y - geo.bounds.y) / 2)];
     // The lights, on screen: the system's through Accessibility, or the page's own buttons.
     const lightsNow = async (geo: Geometry): Promise<{ close: Rect; minimize: Rect } | string> => {
-      // Windows' three, from the right (windowsBarPlan.ts), as much of them as shows.
-      if (OS === "windows") {
-        const w = wide ? 40 : 28;
-        const at = (i: number): Rect => ({ x: geo.bounds.x + geo.bounds.width - 3 - 12 - (i + 1) * w, y: geo.bounds.y, width: w, height: WINDOWS_BAR.height });
-        return { close: at(0), minimize: at(2) };
-      }
-      if (!wide) {
+      if (!own) {
         const b = await windowButtons(pid);
         if (isOutcome(b)) return outcomeText(b);
         return b.close && b.minimize ? { close: b.close, minimize: b.minimize } : "no buttons found";
       }
-      const boxes = await page.evaluate(() =>
-        Array.from(document.querySelectorAll(".mf-wl-row button")).slice(0, 2).map((e) => {
+      const boxes = await page.evaluate((row) =>
+        Array.from(document.querySelectorAll(row)).map((e) => {
           const r = e.getBoundingClientRect();
           return { x: r.x, y: r.y, width: r.width, height: r.height };
-        }),
+        }), DRAWN.row,
       );
-      if (boxes.length < 2) return "the page's lights are not there";
+      if (boxes.length !== 3) return "the page's lights are not there";
       const on = (r: Rect): Rect => ({ x: Math.round(geo.page.x + r.x), y: Math.round(geo.page.y + r.y), width: Math.round(r.width), height: Math.round(r.height) });
-      return { close: on(boxes[0]), minimize: on(boxes[1]) };
+      return { close: on(boxes[DRAWN.close]), minimize: on(boxes[DRAWN.minimize]) };
     };
 
     // Hover: the glyphs show (the system's or the page's); the picture is the evidence.

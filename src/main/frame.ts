@@ -1,6 +1,6 @@
 // The main window's frame: where the page sits in it. On Linux the page fills
-// the window's content area, under the system's frame. On Windows it sits below
-// the title bar the shell draws there, in every layout (windowsBar.ts). On
+// the window's content area, under the system's frame. On Windows it does too,
+// with Windows' three buttons in its own top strip (windowsBar.ts). On
 // macOS, in the phone layout (chrome.ts), the shell draws a title bar of its
 // own — the system's lights and the window's title, as tall as the system's
 // bar — and the page sits BELOW it, in a window a bar shorter, so no screen of
@@ -32,14 +32,12 @@
 // layout decides anything about the corners: the page, the bar (phone layout)
 // and the loading cover (cover.ts) stand in the one shape.
 
-import { nativeTheme, View, WebContentsView, type BaseWindow, type Rectangle } from "electron";
+import { nativeTheme, WebContentsView, type View, type BaseWindow, type Rectangle } from "electron";
 
 import { framePlan, TITLE_BAR, type Os, type Point } from "./chrome";
 import { log } from "./log";
 import { wireLights } from "./shellLights";
-import { barOn, CLEAR, roundViews, type WindowCut } from "./windowCorners";
-import type { WindowsBar } from "./windowsBar";
-import { WINDOWS_BAR } from "./windowsBarPlan";
+import { roundViews, type WindowCut } from "./windowCorners";
 import { MAC_MIN_SIZE, MIN_SIZE } from "./windowState";
 import type { WindowCorners, WindowLayout } from "../shared/desktopHost.generated";
 
@@ -88,13 +86,6 @@ export class WindowFrame {
   /** The page's own corners for now (`setCorner`); null ⇒ the list's. */
   private asked: number | WindowCorners | null = null;
   private bar: WebContentsView | null = null;
-  /** Windows, cut: the ground under the page only, the window's own being
-   *  see-through for the title bar above it. */
-  private body: View | null = null;
-  /** How much of the title bar the window's shape was told of. */
-  private headTold: number | null = null;
-  /** The page has a picture or a clip fill the screen: no title bar over it. */
-  private filled = false;
   /** The bar is in the window now (not just made: out of it, it is nowhere —
    *  a hidden view could still count as somewhere to drag the window from). */
   private barIn = false;
@@ -122,25 +113,11 @@ export class WindowFrame {
     private ground: string,
     private readonly cut: WindowCut | null = null,
     private readonly os: Os = "macos",
-    /** Windows: the title bar (windowsBar.ts). */
-    private readonly head: WindowsBar | null = null,
   ) {
     this.root = win.contentView;
     // What shows in a gap while the window is being resized.
-    if (head && cut) this.body = new View();
     this.reground(ground);
-    if (this.body) this.root.addChildView(this.body);
-    if (head) this.root.addChildView(head.view);
     this.root.addChildView(page);
-    if (head) {
-      const fill = (on: boolean) => () => {
-        this.filled = on;
-        this.apply();
-      };
-      page.webContents.on("enter-html-full-screen", fill(true));
-      page.webContents.on("leave-html-full-screen", fill(false));
-      page.webContents.on("render-process-gone", fill(false));
-    }
     this.narrow = narrow;
     // Until the page says, the window's width guesses: a narrow window was left
     // in the phone layout.
@@ -228,8 +205,7 @@ export class WindowFrame {
    *  root under the views, and the bar before its document repaints. */
   reground(ground: string): void {
     this.ground = ground;
-    this.root.setBackgroundColor(this.body ? CLEAR : ground);
-    this.body?.setBackgroundColor(ground);
+    this.root.setBackgroundColor(ground);
     this.bar?.setBackgroundColor(barColour());
   }
 
@@ -239,10 +215,8 @@ export class WindowFrame {
     const fullscreen = win.isFullScreen();
     const b = this.root.getBounds();
     const [width, height] = b.width > 0 && b.height > 0 ? [b.width, b.height] : win.getContentSize();
-    const head = this.head ? (this.filled ? 0 : WINDOWS_BAR.height) : undefined;
-    const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut, asked: this.asked, head }, { width, height });
+    const plan = framePlan({ layout: this.layout, fullscreen, corners: !!this.cut, asked: this.asked }, { width, height });
     this.page.setBounds(plan.page);
-    this.body?.setBounds(plan.page);
     // Corners of their own are a shape at the window's size (windowCut.m
     // `shapeEach`): told again whenever the size changes.
     const sized = typeof plan.corner === "object" ? `${width}x${height}` : null;
@@ -262,7 +236,6 @@ export class WindowFrame {
       this.root.removeChildView(this.bar);
       this.barIn = false;
     }
-    if (this.head) this.placeHead(width, plan.page.y);
     roundViews(win);
     // Full screen has the system's own bar (on hover), lights and all.
     if (this.os === "macos" && this.bars && !fullscreen && (this.lights?.x !== plan.lights.x || this.lights?.y !== plan.lights.y)) {
@@ -271,23 +244,6 @@ export class WindowFrame {
     }
     for (const fn of this.followers) fn();
   };
-
-  /** Windows' title bar, `height` of it showing: square from edge to edge while
-   *  the window is maximized, snapped or full screen (windowCorners.ts says). */
-  private placeHead(width: number, height: number): void {
-    const head = this.head!;
-    head.view.setVisible(height > 0);
-    if (!this.cut) return head.place(width, true);
-    if (this.headTold === height) return; // `roundViews` places it
-    this.headTold = height;
-    barOn(this.win, {
-      view: head.view,
-      height,
-      side: WINDOWS_BAR.side,
-      corner: WINDOWS_BAR.corner,
-      flat: (on) => head.place(this.root.getBounds().width, on),
-    });
-  }
 
   private makeBar(): WebContentsView {
     const bar = new WebContentsView({
@@ -321,7 +277,6 @@ export class WindowFrame {
   /** The window's title changed (window.ts): the bar's follows (no script in it — a style). */
   retitle(title: string): void {
     this.title = title;
-    this.head?.retitle(title);
     const wc = this.bar?.webContents;
     if (!wc || wc.isDestroyed() || wc.isLoading()) return;
     const before = this.titleCss;

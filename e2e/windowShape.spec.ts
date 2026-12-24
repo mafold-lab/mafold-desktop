@@ -2,15 +2,13 @@
 // see-through window src/main/windowCorners.ts cuts and native/windowShape.c
 // gives its shadow, snapping, maximizing and resize border back. The screen as
 // Windows composites it, and Windows' own mouse and keys: Electron's answers say
-// nothing of either. The window's body starts below its title bar, whose own
-// shape is windowsBar.spec.ts's.
+// nothing of either.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type ElectronApplication } from "@playwright/test";
 
-import { WINDOWS_BAR } from "../src/main/windowsBarPlan";
 import { WINDOW_CORNER } from "../src/shared/desktopHost.generated";
 import { launch, startOrigins, type Launched, type Origins } from "./fixtures";
 import { geometry, mouse, place, run, type Geometry, type MouseCmd, type Rect } from "./os/real";
@@ -18,9 +16,7 @@ import { geometry, mouse, place, run, type Geometry, type MouseCmd, type Rect } 
 test.skip(process.platform !== "win32", "Windows' own window shape");
 
 const PAD = 44;
-const HEAD = WINDOWS_BAR.height;
-/** Blue, green, red: no grey, the bar and what is behind being that. */
-const PAGE = [0x60, 0xc0, 0x20];
+const PAGE = [0xee, 0xee, 0xee];
 const BACK = 0x7f;
 
 /** A flat grey over the desktop, another program's: a second window of the
@@ -55,7 +51,7 @@ test.beforeEach(async () => {
   await l.page.evaluate(() => (window as unknown as { mafoldHost: { setWindowLayout(x: string): void } }).mafoldHost.setWindowLayout("wide"));
   await l.page.evaluate(() => {
     document.body.innerHTML = "";
-    document.documentElement.style.background = document.body.style.background = "#20c060";
+    document.documentElement.style.background = document.body.style.background = "#eee";
     document.body.style.cssText += ";margin:0;height:100vh;-webkit-app-region:drag";
   });
   await expect.poll(async () => (await place(l.app, 700, 500, 80)).bounds.width).toBe(700);
@@ -89,10 +85,23 @@ async function under(x: number, y: number, scale: number): Promise<string> {
   const r = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [StructLayout(LayoutKind.Sequential)] public struct P { public int x, y; } [DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(P p); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(System.IntPtr h, System.Text.StringBuilder s, int n);'; [void][W.U]::SetProcessDPIAware(); $p = New-Object W.U+P; $p.x = ${Math.round(x * scale)}; $p.y = ${Math.round(y * scale)}; $s = New-Object System.Text.StringBuilder 200; [void][W.U]::GetClassNameW([W.U]::WindowFromPoint($p), $s, 200); $s.ToString()`]);
   return r.out.trim() || r.err.trim().slice(0, 300);
 }
+/** What of the frame native/windowShape.c draws round the window is on the
+ *  screen: its shadow and its grip, asked of Windows. */
+async function framed(): Promise<number> {
+  const r = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -Namespace F -Name W -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowExW(System.IntPtr p, System.IntPtr a, string c, System.IntPtr t); [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);'; $z = [System.IntPtr]::Zero; $h = $z; $n = 0; while (($h = [F.W]::FindWindowExW($z, $h, 'MafoldWindowShape', $z)) -ne $z) { if ([F.W]::IsWindowVisible($h)) { $n++ } }; "n=$n"`]);
+  const m = /n=(\d+)/.exec(r.out);
+  expect(m, r.err).not.toBeNull();
+  return Number(m![1]);
+}
+/** Win and a key, as a keyboard sends them. */
+const winKey = async (vk: number) => {
+  const r = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -Namespace K -Name B -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte v, byte s, uint f, System.UIntPtr e);'; $z=[System.UIntPtr]::Zero; [K.B]::keybd_event(0x5B,0,0,$z); [K.B]::keybd_event(${vk},0,0,$z); Start-Sleep -Milliseconds 40; [K.B]::keybd_event(${vk},0,2,$z); [K.B]::keybd_event(0x5B,0,2,$z)`]);
+  expect(r.code, r.err).toBe(0);
+};
 const isPage = (p: number[]) => p.every((v, i) => Math.abs(v - PAGE[i]) <= 3);
 
-/** `d` in along each corner's diagonal, of the window's body. */
-const corners = (b: Rect, d: number) => [[d, HEAD + d], [b.width - 1 - d, HEAD + d], [d, b.height - 1 - d], [b.width - 1 - d, b.height - 1 - d]] as const;
+/** `d` in along each corner's diagonal. */
+const corners = (b: Rect, d: number) => [[d, d], [b.width - 1 - d, d], [d, b.height - 1 - d], [b.width - 1 - d, b.height - 1 - d]] as const;
 
 /** Round, on what's behind it, with a shadow under it. */
 async function expectRound(name: string) {
@@ -101,13 +110,12 @@ async function expectRound(name: string) {
   const at = await shoot(b, name);
   // A 30 circle stands 8.8 in on the diagonal.
   for (const [x, y] of corners(b, 6)) expect(isPage(at(x, y)), `${name}: outside the corner at ${x},${y}: ${at(x, y)}`).toBe(false);
-  // The upper two are on the title bar.
-  for (const [x, y] of corners(b, 6).slice(2)) expect(Math.max(...at(x, y)), `${name}: what's behind shows at ${x},${y}`).toBeLessThanOrEqual(BACK + 2);
+  for (const [x, y] of corners(b, 6)) expect(Math.max(...at(x, y)), `${name}: what's behind shows at ${x},${y}`).toBeLessThanOrEqual(BACK + 2);
   for (const [x, y] of corners(b, 11)) expect(isPage(at(x, y)), `${name}: inside the corner at ${x},${y}: ${at(x, y)}`).toBe(true);
   expect(at(b.width / 2, b.height + 5)[0], `${name}: the shadow under it`).toBeLessThan(BACK - 8);
   expect(Math.abs(at(b.width / 2, b.height + PAD - 1)[0] - BACK), `${name}: the shadow ends`).toBeLessThanOrEqual(3);
 }
-/** The body filling where it is to the corners, under the title bar. */
+/** Filling where it is to the corners. */
 async function expectSquare(name: string) {
   await new Promise((r) => setTimeout(r, 500));
   const { content: c } = await geometry(l.app);
@@ -119,7 +127,7 @@ test("30 round with its shadow, and so again after a move, a resize and minimizi
   expect(await l.app.evaluate(() => (globalThis as unknown as { __mafoldTest: { frame(): { corners: number } } }).__mafoldTest.frame().corners)).toBe(WINDOW_CORNER);
   await expectRound("start");
   let g = await geometry(l.app);
-  await real(["drag", g.bounds.x + 300, g.bounds.y + 60, g.bounds.x + 360, g.bounds.y + 100, 400, 15], g);
+  await real(["drag", g.bounds.x + 300, g.bounds.y + 30, g.bounds.x + 360, g.bounds.y + 70, 400, 15], g);
   expect((await bounds()).x - g.bounds.x).toBeGreaterThan(40);
   await expectRound("moved");
   // By the 8 outside the edges, where every window of Windows resizes.
@@ -183,4 +191,80 @@ test("full screen is square and whole", async () => {
   await l.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].setFullScreen(false));
   await expect.poll(async () => (await bounds()).width).toBe(700);
   await expectRound("out of full screen");
+});
+
+// linsky's PC 12-23: the frame of the window's floating size stood over the
+// maximized window, and on the desktop with the window put away. Windows hides
+// what a window owns when it is minimized and shows it again with it, whatever
+// the window comes back as.
+test("its shadow is on the screen only round a floating window, whatever order it is minimized, maximized and put away in", async () => {
+  test.setTimeout(300_000);
+  type Do = "minimize" | "restore" | "maximize" | "unmaximize" | "hide" | "show" | "full" | "unfull" | "Win+D" | "Win+M";
+  const steps: [string, [Do, number][]][] = [
+    ["minimized and back", [["minimize", 0], ["restore", 2], ["hide", 0], ["show", 2]]],
+    ["minimized, back maximized", [["minimize", 0], ["maximize", 0], ["hide", 0], ["show", 0], ["minimize", 0], ["restore", 0], ["unmaximize", 2]]],
+    ["maximized, minimized, back", [["maximize", 0], ["minimize", 0], ["restore", 0], ["unmaximize", 2], ["maximize", 0]]],
+    ["minimized, put away, opened", [["minimize", 0], ["hide", 0], ["restore", 2], ["hide", 0]]],
+    ["put away and maximized", [["hide", 0], ["maximize", 0], ["unmaximize", 2]]],
+    ["full screen, minimized", [["full", 0], ["minimize", 0], ["restore", 0], ["unfull", 2]]],
+    ["the desktop shown", [["Win+D", 0], ["Win+D", 2], ["hide", 0], ["show", 2]]],
+    ["the desktop shown, back maximized", [["Win+D", 0], ["maximize", 0], ["hide", 0]]],
+    ["all minimized, back maximized", [["Win+M", 0], ["maximize", 0]]],
+  ];
+  const wrong: string[] = [];
+  for (const [name, dos] of steps) {
+    await place(l.app, 700, 500, 80);
+    await expect.poll(framed, { message: `${name}: floating first` }).toBe(2);
+    let done = "";
+    for (const [what, frames] of dos) {
+      if (what === "Win+D") await winKey(0x44);
+      else if (what === "Win+M") await winKey(0x4d);
+      else
+        await l.app.evaluate(({ BaseWindow }, a) => {
+          const w = BaseWindow.getAllWindows()[0];
+          if (a === "full" || a === "unfull") w.setFullScreen(a === "full");
+          else w[a]();
+        }, what);
+      await new Promise((r) => setTimeout(r, 700));
+      done += `${done && ", "}${what}`;
+      const n = await framed();
+      if (n === frames) continue;
+      const g = await geometry(l.app);
+      wrong.push(`${name}: after ${done}: ${n} on the screen, not ${frames} (maximized ${g.maximized}, minimized ${g.minimized})`);
+    }
+  }
+  expect(wrong).toEqual([]);
+});
+
+// The same PC, slowed down: the frame stood at the window's place while Windows
+// was still growing the window into it.
+test("its shadow comes once Windows has grown the window into its place", async () => {
+  await expect.poll(framed).toBe(2);
+  await l.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].minimize());
+  await expect.poll(framed).toBe(0);
+  const watch = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -TypeDefinition 'using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; public static class Watch {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, IntPtr t);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr h, int i);
+    public static string Run() {
+      IntPtr shadow = IntPtr.Zero, h = IntPtr.Zero;
+      while ((h = FindWindowExW(IntPtr.Zero, h, "MafoldWindowShape", IntPtr.Zero)) != IntPtr.Zero) if ((GetWindowLongW(h, -20) & 0x20) != 0) shadow = h;
+      IntPtr win = GetWindow(shadow, 4);
+      Stopwatch t = Stopwatch.StartNew(); double up = -1;
+      while (t.ElapsedMilliseconds < 20000) {
+        if (up < 0 && !IsIconic(win)) up = t.Elapsed.TotalMilliseconds;
+        if (up >= 0 && IsWindowVisible(shadow)) return "after=" + (int)(t.Elapsed.TotalMilliseconds - up);
+        System.Threading.Thread.Sleep(1);
+      }
+      return "after=never, up=" + up;
+    } }'; [Watch]::Run()`]);
+  await new Promise((r) => setTimeout(r, 5000)); // the compiler of the line above
+  await l.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].restore());
+  const r = await watch;
+  const after = Number(/after=(\d+)/.exec(r.out)?.[1]);
+  expect(after, `${r.out}${r.err}`).toBeGreaterThan(150);
+  expect(after).toBeLessThan(1000);
+  await expectRound("back, with its shadow");
 });

@@ -83,6 +83,14 @@ export const HOST_CAPS = [
   // where mafold-mac drew them, and hears `on("window")` for full screen (macOS:
   // Windows' full screen reveals nothing of the system's, so there they stay).
   "window-controls",
+  // `window-caption` (Windows; ops 12-23) — the window has no
+  // title bar: the page keeps the window's top strip
+  // (28, down to the top pills; the Desk's has them beside its tabs) for
+  // Windows' own three buttons, at every width
+  // (`windowControl`), says it draws them (`setWindowControls`; the shell does
+  // until then) and hears `on("window")` for square and maximized. In place of
+  // `window-controls`, never beside it.
+  "window-caption",
   // `window-arrange` (macOS) — the green light does what the system's does:
   // full screen on a click, zoom with ⌥, and the move-and-resize menu on hover
   // (`windowControl` "fullscreen" / "fill" / "center" / "tile-left" / "tile-right").
@@ -336,13 +344,13 @@ export type HostCap = (typeof HOST_CAPS)[number];
  *  doesn't turn to Web Push; the shell drops it, the main window notifies. Its
  *  lights and its corners are the page's, as the main window's are (macOS: the
  *  shell drops the caps that OS lacks). */
-export const CHAT_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "chat-windows", "chat-channel-windows", "chat-window-return", "window-controls", "window-arrange", "window-corners", "perf-log"];
+export const CHAT_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "chat-windows", "chat-channel-windows", "chat-window-return", "window-controls", "window-caption", "window-arrange", "window-corners", "perf-log"];
 
 /** What the Desk's window offers (`desk-window`): its sites and its lights.
  *  `notify` as in a conversation's window: the page doesn't turn to Web Push,
  *  and the main window notifies. An agent using a tab, a tab put away, the
  *  sites' sign-in and everything about this computer stay the main window's. */
-export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "site-profiles", "site-history", "open-app", "window-controls", "window-arrange", "window-corners", "perf-log"];
+export const DESK_WINDOW_CAPS: readonly HostCap[] = ["notify", "external-links", "commands", "site-tabs", "site-incognito", "browser-profiles", "site-profiles", "site-history", "open-app", "window-controls", "window-caption", "window-arrange", "window-corners", "perf-log"];
 
 /** One thing for the Desk (`openDesk`, `on("desk-open")`): a link, as a tab of
  *  the sites' own, incognito, or in a browser profile — or a file, which the
@@ -871,6 +879,11 @@ export interface HostUpdate {
  *  macOS hides the window's chrome, and the page hides its lights with it. */
 export interface WindowState {
   fullscreen: boolean;
+  /** `window-caption` only: maximized, snapped or full screen — the window has
+   *  no round corners. */
+  square?: boolean;
+  /** `window-caption` only: "zoom" puts the window back. */
+  maximized?: boolean;
   /** `desk-window` only: the shell put the drawn Desk's window away (its
    *  close button, ⌘W, Alt+F4) — the page empties it. */
   hidden?: boolean;

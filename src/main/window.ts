@@ -2,8 +2,8 @@
 // 跟网页第一帧同一张的静止加载画面(cover.ts)。
 //
 // The window is a BaseWindow and the page a view in it (`shell.page`), laid out
-// by frame.ts: on macOS in the phone layout, and on Windows always, a title bar of the
-// shell's own sits above the page. A BrowserWindow can't hold its page anywhere but the whole
+// by frame.ts: on macOS, in the phone layout, a title bar of the shell's own sits
+// above the page. A BrowserWindow can't hold its page anywhere but the whole
 // window. So everything about the page — loading, its events, the bridge's
 // sender — is the page's web contents, never the window's.
 
@@ -17,13 +17,13 @@ import { resourcePath, staticPath } from "./paths";
 import { guardMainNavigation, PARTITION } from "./security";
 import type { Shell } from "./shell";
 import { DEFAULT_SIZE, fit, MIN_SIZE, minSizeFor, readSaved, writeSaved } from "./windowState";
-import { mainCapsFor, NATIVE_TRAFFIC_POSITION, ownChrome } from "./chrome";
-import { lightLabels, showWindowButtons } from "./shellLights";
+import { capsFor, NATIVE_TRAFFIC_POSITION, ownChrome } from "./chrome";
+import { showWindowButtons } from "./shellLights";
 import { WindowFrame } from "./frame";
 import { closePage } from "./pageClose";
 import { restoreZoom, zoomOnWheel } from "./pageZoom";
 import { CLEAR, cutFor } from "./windowCorners";
-import { WindowsBar } from "./windowsBar";
+import { barNoDragCss, dressWithBar } from "./windowsBar";
 import { APP_GROUND } from "../shared/appGround.generated";
 
 export const offlineUrl = () => pathToFileURL(staticPath("offline.html")).href;
@@ -109,11 +109,12 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
     icon: mac ? undefined : resourcePath("icon-256.png"),
     // macOS: no title bar — the page runs to the top edge and draws the lights
     // itself (chrome.ts); until it does, the system's sit in the same slot.
-    // Windows: the shell draws a title bar of its own above the page (windowsBar.ts).
+    // Windows: the page draws the system's three buttons at its own top
+    // (`window-caption`); until it does, the shell does there (windowsBar.ts).
     ...(ownChrome(opts.os) ? { titleBarStyle: "hidden" as const } : {}),
     ...(mac ? { trafficLightPosition: NATIVE_TRAFFIC_POSITION } : {}),
   });
-  const caps = mainCapsFor(opts.os);
+  const caps = capsFor(opts.os);
   const view = new WebContentsView({
     webPreferences: {
       ...pageWebPreferences(shell, opts.os, caps),
@@ -125,7 +126,7 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
   shell.window = win;
   shell.page = page;
   // Where the page sits; the phone layout's title bar above it (frame.ts).
-  const frame = new WindowFrame(win, view, caps.includes("window-titlebar"), min === MIN_SIZE, ground(), cut, opts.os, opts.os === "windows" ? new WindowsBar(win, page, lightLabels(shell)) : null);
+  const frame = new WindowFrame(win, view, caps.includes("window-titlebar"), min === MIN_SIZE, ground(), cut, opts.os);
   shell.frame = frame;
   if (placed?.maximized) win.maximize();
 
@@ -281,7 +282,16 @@ export function createMainWindow(shell: Shell, opts: { startHidden: boolean; os:
   // 窗口当场出来,上面盖着跟网页第一帧同一张加载画面,网页好了再撤(cover.ts)——
   // 不再等网页第一帧(ready-to-show):网络慢时点了图标好几秒什么都没有。开机在托盘
   // 里起的(startHidden)照样不出来,盖层照样盖上、到时候撤。
-  raiseCover(win, { webOrigin: shell.cfg.webOrigin, offlineUrl: offlineUrl(), ground, page, frame });
+  raiseCover(win, { webOrigin: shell.cfg.webOrigin, offlineUrl: offlineUrl(), ground, page, frame, ...(opts.os === "windows" ? { css: barNoDragCss() } : {}) });
+  // Windows: its three buttons over that picture, and after it until the page
+  // draws them; the page hears whether its window is square, and whether the
+  // middle button puts it back.
+  if (opts.os === "windows") {
+    const say = dressWithBar(win, page, shell, (state) => shell.emit("window", state));
+    shell.onSubscribe((name) => {
+      if (name === "window") say();
+    });
+  }
   if (!opts.startHidden) win.show();
   else putAway();
 

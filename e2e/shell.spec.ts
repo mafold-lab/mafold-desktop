@@ -55,11 +55,12 @@ test("the web origin's page gets the bridge, with its capabilities", async () =>
   expect(host?.kind).toBe("desktop");
   expect(host?.caps).toEqual(expect.arrayContaining(["badge", "notify", "navigate", "commands", "oauth-external"]));
   // The page draws the window's lights on macOS — and in the phone layout the
-  // shell's own title bar holds them. On Windows the shell's title bar has the
-  // buttons in every layout; on Linux the frame is the system's.
+  // shell's own title bar holds them. On Windows it draws the
+  // system's three buttons in every layout; on Linux the frame is the system's.
   const own = process.platform === "darwin";
   expect(host?.caps.includes("window-controls")).toBe(own);
   expect(host?.caps.includes("window-titlebar")).toBe(own);
+  expect(host?.caps.includes("window-caption")).toBe(process.platform === "win32");
   expect(host?.version).toMatch(/^\d+\.\d+\.\d+/);
 });
 

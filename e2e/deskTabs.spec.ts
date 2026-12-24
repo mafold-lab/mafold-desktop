@@ -77,7 +77,7 @@ const mainPage = () =>
   l.app.evaluate(({ BaseWindow, BrowserWindow }) => {
     const main = BaseWindow.getAllWindows().find((w) => !(w instanceof BrowserWindow))!;
     const hooks = (globalThis as unknown as { __mafoldTest: Hooks }).__mafoldTest;
-    // On Windows the window's title bar is above its page.
+    // On macOS the phone layout's title bar is above its page.
     const c = main.getContentBounds();
     const at = hooks.frame().page;
     return { x: c.x + at.x, y: c.y + at.y, width: at.width, height: at.height, id: main.id, zoom: hooks.page().getZoomFactor() };

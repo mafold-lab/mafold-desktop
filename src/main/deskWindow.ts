@@ -50,7 +50,6 @@ import { closeTabOnKey } from "./sites";
 import { DESK_SIZE, DESK_WINDOW_FILE, DeskInbox, isKeptDesk, placeDesk, readDeskWindow, readOpenFeatures, writeDeskWindow } from "./deskWindowPlan";
 import { cascadedBounds } from "./chatWindowPlan";
 import { capsFor, NATIVE_TRAFFIC_POSITION, ownChrome } from "./chrome";
-import { lightLabels, ShellLights } from "./shellLights";
 import { actOnWindow } from "./windowActions";
 import { attachContextMenu } from "./contextMenu";
 import { log, redact } from "./log";
@@ -62,6 +61,8 @@ import type { Shell } from "./shell";
 import { offlinePage, offlineUrl, ground, pageWebPreferences } from "./window";
 import { CLEAR, cutFor } from "./windowCorners";
 import { fit, MIN_SIZE, type Bounds } from "./windowState";
+import { dressWithBar } from "./windowsBar";
+import { DESK_BAR_HEIGHT } from "./windowsBarPlan";
 import { DESK_FRAME, DESK_WINDOW_CAPS, IPC, WINDOW_CORNER, type DeskAction, type DeskEvent, type HostCommand, type HostEventName } from "../shared/desktopHost.generated";
 
 export class DeskWindow {
@@ -412,7 +413,7 @@ export class DeskWindow {
       icon: mac ? undefined : resourcePath("icon-256.png"),
       // macOS: no title bar — the page draws the lights at the head of its
       // strip; until it does, the system's sit in the same slot.
-      // Windows: the same, the shell's own until then (shellLights.ts).
+      // Windows: its three buttons, the shell's own until then (windowsBar.ts).
       ...(ownChrome(this.os) ? { titleBarStyle: "hidden" as const } : {}),
       ...(mac ? { trafficLightPosition: NATIVE_TRAFFIC_POSITION } : {}),
     };
@@ -432,7 +433,8 @@ export class DeskWindow {
     this.drawn = false;
     this.setUp(win, null);
     const page = win.webContents;
-    if (this.os === "windows") new ShellLights(win, page, lightLabels(shell));
+    // Its page reads off the window itself whether that is square.
+    if (this.os === "windows") dressWithBar(win, page, shell, () => {}, DESK_BAR_HEIGHT);
 
     guardMainNavigation(page, shell, offlineUrl());
     attachContextMenu(page, shell);

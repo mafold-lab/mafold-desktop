@@ -1,19 +1,20 @@
-// Windows' title bar (src/main/windowsBarPlan.ts).
+// Windows' three buttons where the shell draws them (src/main/windowsBarPlan.ts).
 
 import { describe, expect, it } from "vitest";
 
-import { lightAction } from "../src/main/shellLightsPlan";
-import { barCss, barDocument, unreadIn, WINDOWS_BAR } from "../src/main/windowsBarPlan";
+import { lightAction, slotNoDrag } from "../src/main/shellLightsPlan";
+import { barCss, barDocument, DESK_BAR_HEIGHT, WINDOWS_BAR } from "../src/main/windowsBarPlan";
 
 const labels = { close: "Close Window", minimize: "Minimize", zoom: 'Max "&" <b>' };
-const html = decodeURIComponent(barDocument(labels, "data:image/svg+xml;base64,AAAA"));
+const html = decodeURIComponent(barDocument(labels));
 
-describe("Windows' title bar", () => {
-  it("is what ops tuned: half a top pill high, 3 in, 32 round, 15% see-through (12-23)", () => {
-    expect(WINDOWS_BAR).toMatchObject({ height: 22, side: 3, corner: 32 });
-    expect(html).toContain("--glass:rgb(255 255 255/.85)");
+describe("Windows' three buttons", () => {
+  it("stand where the page's do (mafold-web WindowCaption.tsx, `.mf-caption`)", () => {
+    expect(WINDOWS_BAR).toEqual({ height: 28, button: 46, right: 11 });
+    expect(html).toContain("a{width:46px;height:28px");
+    expect(decodeURIComponent(barDocument(labels, DESK_BAR_HEIGHT))).toContain("a{width:46px;height:44px");
   });
-  it("has minimize, maximize and close, in Windows' order, each a link the shell reads back", () => {
+  it("minimize, maximize and close, in Windows' order, each a link the shell reads back", () => {
     const hrefs = [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
     expect(hrefs.map(lightAction)).toEqual(["minimize", "zoom", "close"]);
   });
@@ -22,14 +23,14 @@ describe("Windows' title bar", () => {
     expect(html).not.toContain("<script");
     expect(html).toContain("Max &quot;&amp;&quot; &lt;b>");
   });
-  it("reads the count off the page's title, and nothing from another title", () => {
-    expect(["(3) Mafold", "(99+) Mafold", "Mafold", "(notes) Mafold", "", '(1"}) x'].map(unreadIn)).toEqual(["3", "99+", "", "", "", ""]);
-    expect(barCss({ unread: "99+", flat: false, zoomed: false })).toContain('--unread:"(99+)"');
-    expect(barCss({ unread: "", flat: false, zoomed: false })).toContain('--unread:""');
+  it("reach the corner while the window is flat; the middle one offers the way back only where it is one", () => {
+    expect(barCss({ flat: false, zoomed: false })).toBe(":root{--at:11px!important;--max:block!important;--back:none!important}");
+    expect(barCss({ flat: true, zoomed: false })).toContain("--at:0px!important;--max:block");
+    expect(barCss({ flat: true, zoomed: true })).toContain("--at:0px!important;--max:none!important;--back:block");
   });
-  it("is square while the window is flat, and offers the way back while it is maximized", () => {
-    expect(barCss({ unread: "", flat: false, zoomed: false })).not.toMatch(/--corner|--back/);
-    expect(barCss({ unread: "", flat: true, zoomed: false })).toContain("--corner:0px");
-    expect(barCss({ unread: "", flat: true, zoomed: true })).toContain("--back:block");
+  it("their place comes out of a page's drag region from the right, whatever the page's zoom", () => {
+    const box = { right: 0, top: 0, width: 149, height: 28 };
+    expect(slotNoDrag(box)).toContain("right:0px!important;top:0px!important;width:149px!important;height:28px!important");
+    expect(slotNoDrag(box, 2)).toContain("width:74.5px!important;height:14px!important");
   });
 });
