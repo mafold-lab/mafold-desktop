@@ -35,7 +35,7 @@ import type { BrowserRunState, ComputerRunFace, ComputerRunsEvent } from "../../
 import { grantsOf, openGrant, type Grants } from "./access";
 import { careOfKeys, careOfPress, ESC_MS, middleOf, thingAt, typesReturn, type Care } from "./care";
 import { Driver } from "./driver";
-import type { Hand, Hands } from "./hands";
+import type { Hand, Hands, Taken } from "./hands";
 import type { ComputerAct } from "./pages";
 import {
   appRule, byWords, computerCallHelp, computerNamesToo, hasWindow, MAX_APPS, MAX_COMPUTER_RUNS, MAX_ITEMS, pickApp, pickWindow, readApps, readComputerCall, readDone, readLook, readWindows, wrapComputerProgram,
@@ -112,6 +112,8 @@ export interface ComputerRunsOptions {
 /** A page that reloads listens again in a moment: its runs go on. */
 const GRACE_MS = 15_000;
 /** How long an app has to show a window once opened. */
+/** The longer side of the driver's own pictures, when nothing else is asked. */
+const PICTURE_SIDE = 1366;
 const WINDOW_MS = 8_000;
 /** How often the settings are asked about while the panel is up. */
 const GRANT_MS = 1_500;
@@ -555,12 +557,11 @@ export class ComputerRuns {
   }
 
   private async shot(run: Run, d: Driver, win: AppWindow, called: string): Promise<unknown> {
-    const a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: true, include_accessibility_tree: false, screenshot_format: "jpeg" });
-    if (!a.picture) throw new RunCallError("failed", `no picture of the window: ${a.text.slice(0, 400) || "the driver gave none"}`);
+    const pic = await this.sight(d, win);
     run.shots += 1;
     const name = called || `shot-${run.shots}`;
-    run.client.send({ ev: "shot", run: run.id, name, jpeg: a.picture });
-    return { name, window: win.id, w: Number(a.data.screenshot_width) || 0, h: Number(a.data.screenshot_height) || 0 };
+    run.client.send({ ev: "shot", run: run.id, name, jpeg: pic.jpeg.toString("base64") });
+    return { name, window: win.id, w: pic.w, h: pic.h };
   }
 
   /** What a target is for the driver: a thing of the last look, or a point of
@@ -593,14 +594,27 @@ export class ComputerRuns {
   }
 
   /** The window's picture as it is now, apart from the program's own looks. */
-  private async pictureNow(run: Run, d: Driver, win: AppWindow): Promise<{ jpeg: Buffer; w: number; h: number } | null> {
+  private pictureNow(run: Run, d: Driver, win: AppWindow): Promise<Taken | null> {
+    return this.sight(d, win, `mafold-${run.id}-check`).catch(() => null);
+  }
+
+  /** The window's picture: the driver's, or macOS's own where the driver has
+   *  none (a window on another desktop, a part of it past the screen's edge). */
+  private async sight(d: Driver, win: AppWindow, session?: string): Promise<Taken> {
+    let why: unknown;
     try {
-      const a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: true, include_accessibility_tree: false, screenshot_format: "jpeg" }, { session: `mafold-${run.id}-check` });
+      const a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: true, include_accessibility_tree: false, screenshot_format: "jpeg" }, session ? { session } : {});
       const [w, h] = [Number(a.data.screenshot_width) || 0, Number(a.data.screenshot_height) || 0];
-      return a.picture && w && h ? { jpeg: Buffer.from(a.picture, "base64"), w, h } : null;
-    } catch {
-      return null;
+      if (a.picture && w && h) return { jpeg: Buffer.from(a.picture, "base64"), w, h };
+      why = new RunCallError("failed", `no picture of the window: ${a.text.slice(0, 400) || "the driver gave none"}`);
+    } catch (err) {
+      // Gone, or the run ended: nothing to take a picture of.
+      if (!(err instanceof RunCallError) || err.code !== "failed") throw err;
+      why = err;
     }
+    const own = await this.o.hands.picture(win.id, PICTURE_SIDE).catch(() => null);
+    if (!own) throw why;
+    return own;
   }
 
   /** What the person is asked before this, if anything is: what the thing is

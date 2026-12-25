@@ -80,6 +80,11 @@ describe("the driver's answers", () => {
     expect(() => readAnswer("nonsense")).toThrow(/something else/);
     expect(() => readAnswer(line({ content: [{ type: "text", text: "No route." }], isError: true, structuredContent: { code: "background_unavailable", escalation: { recommended: "foreground" } } }))).toThrow(/No route.*\{front: true\}/);
     expect(() => readAnswer(line({ content: [], isError: true, structuredContent: { refusal: { code: "stale_element_token" } } }))).toThrow(/older look/);
+    // The driver's own words for it name its tools, which a program can't call.
+    const electron = line({ content: [{ type: "text", text: "Background input refused (background_unavailable): The Electron AX target cannot establish a safe exact background text route on macOS; write the field with set_value(element_token, text)." }], isError: true, structuredContent: { code: "background_unavailable" } });
+    expect(() => readAnswer(electron)).toThrow(/app\.fill\(ref, text\).*\{front: true\}/);
+    expect(() => readAnswer(electron)).not.toThrow(/set_value/);
+    expect(() => readAnswer(line({ content: [{ type: "text", text: "no" }], isError: true, structuredContent: { code: "px_frame_mismatch" } }))).toThrow(/ref from app\.look\(\).*computer\.ask/);
   });
   it("lists windows front first, without slivers", () => {
     const w = (window_id: number, z_index: number, width: number, is_on_screen = true) => ({ window_id, pid: 1, title: "t", z_index, is_on_screen, bounds: { width, height: 100 } });

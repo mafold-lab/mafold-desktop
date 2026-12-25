@@ -357,6 +357,9 @@ function howToo(text: string, data: Record<string, unknown>): string {
   const code = String(obj(data.refusal)?.code ?? data.code ?? "");
   if (code === "stale_element_token") return "that ref is from an older look: app.look() again, then use a ref of that one";
   if (code === "screenshot_context_missing") return "take a picture of the window first (app.shot() or app.look()): {x, y} are pixels of the last one";
+  // A window on another desktop, a part of it past the screen's edge: the driver can't place a point there.
+  if (code === "px_frame_mismatch") return "the window isn't all on the screen now, so a point of it can't be used: act by a ref from app.look() (app.click(ref), app.fill(ref, text)), or have your owner bring it into view with computer.ask(why)";
+  if (code === "background_unavailable" && /electron/i.test(text)) return "this app takes no typing, keys or scrolling while it is behind: write a field with app.fill(ref, text), all of what it should hold; press things by their ref, app.click(ref); or try this with {front: true}: the window comes to the front for it, and what your owner had in front comes back";
   const front = obj(data.escalation)?.recommended === "foreground" ? " Try it with {front: true}: the window comes to the front for it, and what your owner had in front comes back." : "";
   return `${text.slice(0, 1200)}${front}`;
 }

@@ -272,6 +272,32 @@ test("an app that names nothing: the picture's words decide, and none after writ
   expect(did("click")).toHaveLength(3);
 });
 
+test("a window the driver has no picture of is taken by macOS itself, and a point of it is refused with the way round", async () => {
+  await open();
+  mark("cut-window");
+  await listen();
+  const c = await knock();
+  start(
+    c,
+    `const app = await computer.open("Notepad");
+     const none = await app.shot("none").catch((e) => e.message);
+     console.log("next"); await sleep(1500);
+     const pic = await app.shot("own");
+     const point = await app.click({ x: 100, y: 100 }).catch((e) => e.message);
+     return { none, pic, point };`,
+  );
+  await expect.poll(() => c.lines.some((x) => x.ev === "log" && x.text === "next"), { timeout: 15_000 }).toBe(true);
+  await l.app.evaluate(() => void ((globalThis as unknown as { __picture: unknown }).__picture = { jpeg: Buffer.from("whole"), h: 749 }));
+  // The point's own question, if one comes, isn't what this is about.
+  await expect.poll(async () => c.lines.some((x) => x.ev === "done") || (await asks()).includes("Press this in Notepad?"), { timeout: 15_000 }).toBe(true);
+  if (!c.lines.some((x) => x.ev === "done")) await answer("yes");
+  const { value } = (await done(c)) as { value: { none: string; pic: unknown; point: string } };
+  expect(value.none).toContain("No content produced");
+  expect(value.pic).toEqual({ name: "own", window: 77, w: 1366, h: 749 });
+  expect(value.point).toContain("a ref from app.look()");
+  expect(c.lines.find((x) => x.ev === "shot")).toMatchObject({ name: "own", jpeg: Buffer.from("whole").toString("base64") });
+});
+
 test("an app that isn't running is launched, once", async () => {
   await open();
   await listen();

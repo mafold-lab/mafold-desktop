@@ -46,7 +46,10 @@ function answer(name, a) {
     case "get_window_state": {
       const data = { window_id: 77, pid: a.pid };
       const content = [{ type: "text", text: "ok" }];
-      if (a.include_screenshot !== false) {
+      // On another desktop, a part of it past the screen's edge: no picture.
+      const cut = existsSync(join(home, "cut-window"));
+      if (cut && a.include_accessibility_tree === false) return no("No content produced (neither AX tree nor screenshot succeeded)", {});
+      if (a.include_screenshot !== false && !cut) {
         content.push({ type: "image", data: JPEG, mimeType: "image/jpeg" });
         Object.assign(data, { screenshot_width: 800, screenshot_height: 600 });
       }
@@ -71,6 +74,7 @@ function answer(name, a) {
       typed += a.text;
       return ok({ effect: "confirmed" });
     case "click":
+      if (a.x !== undefined && existsSync(join(home, "cut-window"))) return no("window_id 77's capture does not match its frame", { code: "px_frame_mismatch", window_id: 77 });
       if (a.delivery_mode !== "foreground" && a.x > 700) return no("Background delivery is not available.", { code: "background_unavailable", escalation: { recommended: "foreground" } });
       return ok({ effect: "unverifiable" });
     case "press_key":

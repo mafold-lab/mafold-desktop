@@ -9,10 +9,15 @@
 //
 // `read(jpeg, x, y)` reads the words at a point of a window's picture, on this
 // computer: an app that draws its own window names none of its buttons.
+//
+// `picture(window, side)` is a window's picture where the driver has none: on
+// another desktop it is given only the part inside the screen's edges, finds
+// that isn't the window's size, and drops it (Cua Driver 0.85.0, ops 12-25).
 
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #import <Vision/Vision.h>
+#include <dlfcn.h>
 #include <node_api.h>
 #include <stdlib.h>
 
@@ -194,11 +199,124 @@ static napi_value readAt(napi_env env, napi_callback_info info) {
   return promise;
 }
 
+typedef struct {
+  napi_async_work work;
+  napi_deferred deferred;
+  uint32_t window;
+  uint32_t side;
+  void* jpeg;
+  size_t length;
+  size_t w, h;
+} Taking;
+
+/** The whole window, on whatever desktop it is: ScreenCaptureKit refuses one
+ *  that isn't on this desktop, and this older call doesn't. The newest SDKs no
+ *  longer declare it, so it is asked for by name; NULL where macOS dropped it. */
+static CGImageRef wholeWindow(CGWindowID window) {
+  typedef CGImageRef (*Take)(CGRect, CGWindowListOption, CGWindowID, uint32_t);
+  static Take take;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    take = (Take)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+  });
+  // Without its shadow, at the screen's own resolution.
+  return take ? take(CGRectNull, kCGWindowListOptionIncludingWindow, window, (1 << 0) | (1 << 3)) : NULL;
+}
+
+/** Whether a picture is the window's own shape, and not a part of it. */
+static bool isWhole(CGImageRef image, CGWindowID window) {
+  NSArray* info = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window));
+  CGRect box = CGRectZero;
+  NSDictionary* bounds = info.firstObject[(__bridge NSString*)kCGWindowBounds];
+  if (!bounds || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &box) || box.size.width <= 0 || box.size.height <= 0) return false;
+  return fabs(CGImageGetWidth(image) / box.size.width - CGImageGetHeight(image) / box.size.height) <= 0.03;
+}
+
+static void takeNow(napi_env env, void* data) {
+  Taking* t = data;
+  @autoreleasepool {
+    CGImageRef whole = wholeWindow(t->window);
+    if (!whole) return;
+    double w = CGImageGetWidth(whole), h = CGImageGetHeight(whole);
+    // As the driver sizes its own: a point of one is the same point of the other.
+    double by = fmin(1, t->side / fmax(w, h));
+    t->w = (size_t)fmax(1, round(w * by));
+    t->h = (size_t)fmax(1, round(h * by));
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef on = isWhole(whole, t->window) ? CGBitmapContextCreate(NULL, t->w, t->h, 8, t->w * 4, rgb, (uint32_t)kCGImageAlphaPremultipliedLast) : NULL;
+    CGColorSpaceRelease(rgb);
+    if (on) {
+      CGContextSetInterpolationQuality(on, kCGInterpolationHigh);
+      CGContextDrawImage(on, CGRectMake(0, 0, t->w, t->h), whole);
+      // Nothing drawn at all: macOS had no picture of it.
+      const uint8_t* px = CGBitmapContextGetData(on);
+      bool any = false;
+      for (size_t i = 3; !any && i < t->w * t->h * 4; i += 4) any = px[i] != 0;
+      CGImageRef small = any ? CGBitmapContextCreateImage(on) : NULL;
+      if (small) {
+        NSMutableData* jpeg = [NSMutableData data];
+        CGImageDestinationRef to = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)jpeg, CFSTR("public.jpeg"), 1, NULL);
+        if (to) {
+          CGImageDestinationAddImage(to, small, (__bridge CFDictionaryRef) @{(__bridge NSString*)kCGImageDestinationLossyCompressionQuality : @0.85});
+          if (CGImageDestinationFinalize(to) && (t->jpeg = malloc(jpeg.length))) {
+            memcpy(t->jpeg, jpeg.bytes, jpeg.length);
+            t->length = jpeg.length;
+          }
+          CFRelease(to);
+        }
+        CGImageRelease(small);
+      }
+      CGContextRelease(on);
+    }
+    CGImageRelease(whole);
+  }
+}
+
+static void takeDone(napi_env env, napi_status status, void* data) {
+  Taking* t = data;
+  napi_value out, v;
+  if (status == napi_ok && t->jpeg && napi_create_buffer_copy(env, t->length, t->jpeg, NULL, &v) == napi_ok) {
+    napi_create_object(env, &out);
+    napi_set_named_property(env, out, "jpeg", v);
+    napi_create_uint32(env, (uint32_t)t->w, &v);
+    napi_set_named_property(env, out, "w", v);
+    napi_create_uint32(env, (uint32_t)t->h, &v);
+    napi_set_named_property(env, out, "h", v);
+  } else {
+    napi_get_null(env, &out);
+  }
+  napi_resolve_deferred(env, t->deferred, out);
+  napi_delete_async_work(env, t->work);
+  free(t->jpeg);
+  free(t);
+}
+
+// picture(window, side): { jpeg, w, h }, its longer side `side` at most, or null.
+static napi_value picture(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2], name, promise;
+  uint32_t window = 0, side = 0;
+  if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc != 2 || napi_get_value_uint32(env, argv[0], &window) != napi_ok || napi_get_value_uint32(env, argv[1], &side) != napi_ok || !window || !side) {
+    napi_throw_type_error(env, NULL, "picture(window, side)");
+    return NULL;
+  }
+  Taking* t = calloc(1, sizeof(Taking));
+  t->window = window;
+  t->side = side;
+  napi_create_promise(env, &t->deferred, &promise);
+  napi_create_string_utf8(env, "mafold-picture", NAPI_AUTO_LENGTH, &name);
+  napi_create_async_work(env, NULL, name, takeNow, takeDone, t, &t->work);
+  napi_queue_async_work(env, t->work);
+  return promise;
+}
+
 NAPI_MODULE_INIT() {
   napi_value fn;
   napi_create_function(env, "watch", NAPI_AUTO_LENGTH, watch, NULL, &fn);
   napi_set_named_property(env, exports, "watch", fn);
   napi_create_function(env, "read", NAPI_AUTO_LENGTH, readAt, NULL, &fn);
   napi_set_named_property(env, exports, "read", fn);
+  napi_create_function(env, "picture", NAPI_AUTO_LENGTH, picture, NULL, &fn);
+  napi_set_named_property(env, exports, "picture", fn);
   return exports;
 }
