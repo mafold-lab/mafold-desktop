@@ -5,7 +5,7 @@
 // refuses and hears (as the shell's own window buttons do, shellLights.ts).
 
 /** The person's hands, from the bar and from the panel. */
-export const COMPUTER_ACTS = ["take", "hand", "stop", "yes", "no", "always", "accessibility", "screen", "cancel"] as const;
+export const COMPUTER_ACTS = ["take", "hand", "stop", "yes", "no", "always", "accessibility", "screen", "cancel", "go"] as const;
 export type ComputerAct = (typeof COMPUTER_ACTS)[number];
 
 const SCHEME = "mafold-cu:";
@@ -127,12 +127,13 @@ html,body{overflow:hidden}body{padding:${BAR_MARGIN}px;width:${CARE_WIDTH + 2 * 
 export interface AccessState {
   accessibility: boolean;
   screen: boolean;
-  words: { title: string; body: string; accessibility: string; accessibilityWhy: string; screen: string; screenWhy: string; turnOn: string; on: string; later: string; cancel: string };
+  words: { title: string; body: string; accessibility: string; accessibilityWhy: string; screen: string; screenWhy: string; turnOn: string; on: string; reopen: string; cancel: string; go: string };
 }
 
 export const ACCESS_SIZE = { width: 420, height: 300 } as const;
 
-/** The two settings macOS keeps for the person to turn on, each with its state. */
+/** The two settings macOS keeps for the person to turn on, each with its state.
+ *  Both on: Continue, for when macOS isn't restarting the app (index.ts `access`). */
 export function accessPage(s: AccessState): string {
   const w = s.words;
   const row = (on: boolean, act: ComputerAct, name: string, why: string) =>
@@ -145,6 +146,6 @@ h1{margin:0 0 4px;font-size:16px;line-height:22px;font-weight:600}p{margin:0 0 1
 em{font-style:normal;font-weight:500;color:var(--ok);white-space:nowrap}
 .bt{flex:none;height:28px;line-height:28px;padding:0 13px;border-radius:14px;background:var(--fill);font-weight:500;white-space:nowrap}.bt:hover{filter:brightness(.93)}
 .f{margin-top:auto;padding-top:12px;display:flex;align-items:center;gap:12px;border-top:1px solid var(--bd)}.f p{margin:0;flex:1;font-size:12px;line-height:16px}`,
-    `<h1>${esc(w.title)}</h1><p>${esc(w.body)}</p>${row(s.accessibility, "accessibility", w.accessibility, w.accessibilityWhy)}${row(s.screen, "screen", w.screen, w.screenWhy)}<div class="f"><p>${esc(w.later)}</p><a class="bt" role="button" href="${SCHEME}cancel">${esc(w.cancel)}</a></div>`,
+    `<h1>${esc(w.title)}</h1><p>${esc(w.body)}</p>${row(s.accessibility, "accessibility", w.accessibility, w.accessibilityWhy)}${row(s.screen, "screen", w.screen, w.screenWhy)}<div class="f"><p>${esc(w.reopen)}</p>${s.accessibility && s.screen ? `<a class="bt" role="button" href="${SCHEME}go">${esc(w.go)}</a>` : `<a class="bt" role="button" href="${SCHEME}cancel">${esc(w.cancel)}</a>`}</div>`,
   );
 }

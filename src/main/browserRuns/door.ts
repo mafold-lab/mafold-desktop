@@ -15,7 +15,7 @@
 //   ← {"ev":"hello","v":1,"app":"<the shell's version>"}
 //   → {"op":"run","id":"<the client's>","program":"…","profile":"default","timeout_ms":600000}
 //   ← {"ev":"run","id":"<the client's>","run":"<the run>"}, then for the run:
-//   ← {"ev":"state","run":"…","state":"working" | "needs-you" | "yours","why"?:"…"}
+//   ← {"ev":"state","run":"…","state":"working" | "needs-you" | "yours","why"?:"…","settings"?:true}
 //   ← {"ev":"log","run":"…","text":"…"}
 //   ← {"ev":"shot","run":"…","name":"…","jpeg":"<base64>"}
 //   ← {"ev":"done","run":"…","ok":true,"value":<what the program returned>}

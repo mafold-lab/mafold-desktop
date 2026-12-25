@@ -24,7 +24,7 @@ function answer(name, a) {
   switch (name) {
     case "check_permissions":
       // Off until a test puts the file there.
-      return ok({ accessibility: !existsSync(join(home, "need-access")), screen_recording: true });
+      return ok({ accessibility: !existsSync(join(home, "need-access")), screen_recording: !existsSync(join(home, "need-screen")) });
     case "list_apps":
       return ok({
         apps: [

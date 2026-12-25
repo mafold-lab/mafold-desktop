@@ -57,7 +57,10 @@ export type DoorEvent =
   | { ev: "hello"; v: number; app: string }
   | { ev: "error"; error: DoorError; id?: string }
   | { ev: "run"; id: string; run: string; files: number }
-  | { ev: "state"; run: string; state: BrowserRunState; why?: string }
+  /** `settings`: a computer run waits for the macOS settings and has touched no
+   *  app yet. If the app goes now, macOS restarts it for them, and the client
+   *  hands the program over again once it is back. */
+  | { ev: "state"; run: string; state: BrowserRunState; why?: string; settings?: true }
   | { ev: "log"; run: string; text: string }
   | { ev: "shot"; run: string; name: string; jpeg: string }
   | { ev: "done"; run: string; ok: true; value: unknown }

@@ -260,10 +260,16 @@ describe("the bar and the panel", () => {
     for (const u of ["mafold-cu:quit", "https://a/", "mafold-cu:stop?x"]) expect(readComputerAct(u)).toBeNull();
   });
   it("offers only the setting that is off", () => {
-    const words = { title: "T", body: "B", accessibility: "Acc", accessibilityWhy: "", screen: "Scr", screenWhy: "", turnOn: "Turn on", on: "On", later: "", cancel: "Cancel" };
+    const words = { title: "T", body: "B", accessibility: "Acc", accessibilityWhy: "", screen: "Scr", screenWhy: "", turnOn: "Turn on", on: "On", reopen: "R", cancel: "Cancel", go: "Continue" };
     const d = doc(accessPage({ accessibility: true, screen: false, words }));
     expect(d).toContain("mafold-cu:screen");
     expect(d).not.toContain("mafold-cu:accessibility");
+    expect(d).toContain("mafold-cu:cancel");
+    expect(d).not.toContain("mafold-cu:go");
+    // Both on: the person goes on, or macOS restarts the app.
+    const on = doc(accessPage({ accessibility: true, screen: true, words }));
+    expect(on).toContain("mafold-cu:go");
+    expect(on).not.toMatch(/mafold-cu:(?:cancel|screen|accessibility)/);
   });
   it("takes a face from the page in its shape only", () => {
     expect(readRunFace({ name: " A ", image: "https://x/y", accent: "#112233", onAccent: "blue", more: 1 })).toEqual({ name: "A", image: "https://x/y", accent: "#112233" });

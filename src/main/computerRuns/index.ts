@@ -346,13 +346,13 @@ export class ComputerRuns {
     log(`computer run ${how.ok ? "done" : how.error}`);
   }
 
-  private set(run: Run, state: BrowserRunState, why?: string): void {
+  private set(run: Run, state: BrowserRunState, why?: string, settings = false): void {
     if (run.ended) return;
     run.state = state;
     run.why = why || undefined;
     this.tell(run);
     this.drawBar(run);
-    run.client.send({ ev: "state", run: run.id, state, ...(run.why ? { why: run.why } : {}) });
+    run.client.send({ ev: "state", run: run.id, state, ...(run.why ? { why: run.why } : {}), ...(settings ? { settings: true as const } : {}) });
   }
 
   private tell(run: Run): void {
@@ -410,13 +410,20 @@ export class ComputerRuns {
     return d;
   }
 
-  /** Both macOS settings on, asked for in the panel where they aren't. */
+  /** Both macOS settings on, asked for in the panel where they aren't. Screen
+   *  Recording turned on here holds the run until the person goes on: macOS is
+   *  asking them then whether to restart Mafold, and a program under way would
+   *  be cut in the middle (ops's Mac, 12-24). */
   private async access(run: Run): Promise<void> {
     let grants = await grantsOf(await this.driver(run));
     if (grants.accessibility && grants.screen) return;
+    const held = !grants.screen;
     let cancelled = false;
+    let goOn = () => {};
+    const wentOn = new Promise<"go">((r) => (goOn = () => r("go")));
     const panel = new AccessPanel((a) => {
       if (a === "cancel") cancelled = true;
+      else if (a === "go") goOn();
       else if (a === "accessibility" || a === "screen") void openGrant(a);
     });
     const draw = (g: Grants) => {
@@ -425,11 +432,13 @@ export class ComputerRuns {
         ...g,
         words: {
           title: t("title"), body: t("body"), accessibility: t("accessibility"), accessibilityWhy: t("accessibilityWhy"), screen: t("screen"), screenWhy: t("screenWhy"),
-          turnOn: t("turnOn"), on: t("on"), later: t("later"), cancel: t("cancel"),
+          turnOn: t("turnOn"), on: t("on"), reopen: t("reopen"), cancel: t("cancel"), go: t("go"),
         },
       });
     };
-    this.set(run, "needs-you", "turn on Accessibility and Screen Recording for Mafold in System Settings");
+    // With no app touched yet, the client may start the program again after
+    // macOS restarts Mafold.
+    this.set(run, "needs-you", "turn on Accessibility and Screen Recording for Mafold in System Settings", !run.apps.size);
     try {
       while (!(grants.accessibility && grants.screen)) {
         draw(grants);
@@ -439,6 +448,14 @@ export class ComputerRuns {
         run.driver?.stop();
         run.driver = null;
         grants = await grantsOf(await this.driver(run));
+      }
+      if (held) {
+        draw(grants);
+        while ((await Promise.race([wentOn, sleep(GRANT_MS)])) !== "go") {
+          if (run.ended) throw new RunCallError("ended");
+          if (cancelled) throw new RunCallError("denied", "your owner closed the panel for the macOS settings this needs");
+        }
+        if (run.ended) throw new RunCallError("ended");
       }
     } finally {
       panel.close();

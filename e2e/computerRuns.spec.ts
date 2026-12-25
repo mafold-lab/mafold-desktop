@@ -333,3 +333,44 @@ test("no is no; the two macOS settings are asked for, and the run goes on once t
   expect(await done(d)).toMatchObject({ ok: true, value: "in" });
   await expect.poll(() => panel() === undefined).toBe(true);
 });
+
+test("Screen Recording turned on holds the run: macOS restarts the app then, and the client may start over", async () => {
+  await open();
+  mark("need-screen");
+  await listen();
+  const states = (c: Client) => c.lines.filter((x) => x.ev === "state");
+  const panel = () => l.app.windows().find((w) => decodeURIComponent(w.url()).includes("mafold-cu:go"));
+  const c = await knock();
+  start(c, `await computer.open("Notepad"); return "in";`);
+  await expect.poll(() => states(c).at(-1), { timeout: 15_000 }).toMatchObject({ state: "needs-you", settings: true });
+  rmSync(join(driverHome(), "need-screen"));
+  // On now, and still nothing is opened: the person goes on, or macOS restarts it.
+  await expect.poll(() => !!panel(), { timeout: 15_000 }).toBe(true);
+  await l.page.waitForTimeout(2000);
+  expect(states(c).at(-1)).toMatchObject({ state: "needs-you", settings: true });
+  expect(did("launch_app")).toHaveLength(0);
+  await panel()!.evaluate(() => document.querySelector<HTMLAnchorElement>('a[href="mafold-cu:go"]')!.click()).catch(() => {});
+  expect(await done(c)).toMatchObject({ ok: true, value: "in" });
+  expect(states(c).at(-1)!.settings).toBeUndefined();
+
+  // An app is open already: what was done there isn't done twice.
+  const e = await knock();
+  start(e, `const n = await computer.open("Notepad"); await n.type("once"); console.log("typed"); await sleep(1500); await computer.open("Notepad");`);
+  await expect.poll(() => e.lines.some((x) => x.ev === "log"), { timeout: 15_000 }).toBe(true);
+  mark("need-screen");
+  await expect.poll(() => states(e).at(-1)?.state, { timeout: 15_000 }).toBe("needs-you");
+  expect(states(e).at(-1)!.settings).toBeUndefined();
+  rmSync(join(driverHome(), "need-screen"));
+  e.s.destroy();
+
+  // The app quits while the settings are asked for: the last it said is that.
+  const q = await knock();
+  mark("need-screen");
+  start(q, `await computer.open("Notepad")`);
+  await expect.poll(() => states(q).at(-1), { timeout: 15_000 }).toMatchObject({ settings: true });
+  const gone = new Promise((r) => q.s.on("close", r));
+  await l.app.close();
+  await gone;
+  const end = q.lines.find((x) => x.ev === "done");
+  if (end) expect(end).toMatchObject({ ok: false, error: "closed" });
+});
