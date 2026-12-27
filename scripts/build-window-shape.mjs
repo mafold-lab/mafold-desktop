@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(root, "dist", "native", "windowShape.node");
 mkdirSync(dirname(out), { recursive: true });
-const args = ["-shared", "-O2", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror", "-static-libgcc", join(root, "native", "windowShape.c"), "-o", out, "-luser32", "-lgdi32", "-ldwmapi", "-luxtheme"];
+const args = ["-shared", "-O2", "-s", "-std=c11", "-Wall", "-Wextra", "-Werror", "-static-libgcc", join(root, "native", "windowShape.c"), "-o", out, "-luser32", "-lgdi32", "-ldwmapi", "-luxtheme", "-lole32"];
 try {
   execFileSync("gcc", args, { stdio: "inherit" });
   console.log(`built ${out}`);

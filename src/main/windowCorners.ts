@@ -207,6 +207,8 @@ type WindowsNative = {
   flat(handle: Buffer): number;
   zoom(handle: Buffer, on: number): boolean;
   normal(handle: Buffer): [number, number, number, number] | false;
+  /** Not in the binaries up to 0.1.54, which a desktop.js@ also reaches. */
+  badge?(handle: Buffer, rgba: Buffer, size: number, says: string): boolean;
 };
 
 let windowsNative: WindowsNative | null | undefined;
@@ -217,15 +219,21 @@ function loadWindowsNative(): WindowsNative | null {
   const m = { exports: {} as Partial<WindowsNative> };
   try {
     process.dlopen(m, nativePath("windowShape.node"));
-    const { cut, flat, zoom, normal } = m.exports;
+    const { cut, flat, zoom, normal, badge } = m.exports;
     if (!cut || !flat || !zoom || !normal) throw new Error("it has not all it should");
-    windowsNative = { cut, flat, zoom, normal };
+    windowsNative = { cut, flat, zoom, normal, badge };
     log("the window's shape is loaded");
   } catch (e) {
     log("the window's shape did not load:", e);
     windowsNative = null;
   }
   return windowsNative;
+}
+
+/** A picture (straight RGBA, `size`×`size`) on the window's taskbar button, as
+ *  large as it is: false if this binary can't. */
+export function taskbarBadge(win: BaseWindow, rgba: Uint8Array, size: number, says: string): boolean {
+  return loadWindowsNative()?.badge?.(win.getNativeWindowHandle(), Buffer.from(rgba), size, says) ?? false;
 }
 
 /** Windows' cut windows: how round each is drawn now. */

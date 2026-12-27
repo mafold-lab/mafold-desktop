@@ -5,7 +5,8 @@
 // password field, never a mafold.com page signed in as the person, and an
 // address only where a tab may go. One difference: the tab is in the
 // background, so nothing here takes the keyboard from the person's own tab
-// (tabs.ts emulates the focus), and asking whether the keyboard is in a
+// (tabs.ts emulates the focus, keyboard.ts gives it back after a press), and
+// asking whether the keyboard is in a
 // password field doesn't hang on the tab having it. And a press goes to the
 // frame under it, a wheel over a frame from another site scrolls it by script
 // (frames.ts): the page holds a tab out of sight in a way an iframe from
@@ -20,7 +21,8 @@ import { showsLentMafold } from "../siteSignIn";
 import { unsealed } from "../sites";
 import type { SiteAgentKey, SiteAgentLook } from "../../shared/desktopHost.generated";
 import { farFrames, frameOffset, FrameWorlds, framePath, scrollIn, type FarFrame, type FramePoint, type Send } from "./frames";
-import { CDP_ALLOWED, CDP_TYPING, LOAD_MS, MAX_ANSWER, MAX_READ, RunCallError } from "./plan";
+import type { Keyboard } from "./keyboard";
+import { CDP_ALLOWED, CDP_TYPING, keysSent, type KeySent, LOAD_MS, MAX_ANSWER, MAX_READ, RunCallError } from "./plan";
 import type { FileAsk } from "./tabs";
 
 /** The scripts' world in the tab's top frame (siteFreeze.ts uses 1998). */
@@ -90,12 +92,13 @@ const LANDED_MS = 5_000;
 /** The same where nothing says when it was (DevTools open on the tab, a key in
  *  a frame from another site). */
 const LANDED_GUESS_MS = 300;
-/** A key's letting go as the protocol takes it: `code`'s name is the key's. */
-const KEY_VK: Record<SiteAgentKey, number> = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, PageUp: 33, PageDown: 34, Home: 36, End: 35, Space: 32 };
 
 /** The pointer's events of `Input.dispatchMouseEvent` that go to the frame
  *  under them; a wheel over one scrolls it by script (frames.ts). */
 const PRESS_TYPES: ReadonlySet<unknown> = new Set(["mousePressed", "mouseReleased", "mouseMoved"]);
+
+/** The commands Chromium gives the keyboard to a tab for (keyboard.ts). */
+const TAKES_KEYBOARD: ReadonlySet<string> = new Set(["Input.dispatchMouseEvent mousePressed", "Input.dispatchTouchEvent touchStart", "Input.dispatchTouchEvent touchEnd"]);
 
 /** Whether this frame's keyboard is in a password field, shadow roots
  *  included. Not whether the frame has the focus: a background tab never has. */
@@ -134,6 +137,8 @@ async function keyboardInPassword(c: WebContents): Promise<boolean> {
 export class PageApi {
   /** Tabs whose last press went into a frame from another site: its session. */
   private readonly pressedFar = new WeakMap<WebContents, string>();
+  /** Where each tab's pointer was left in its top frame. */
+  private readonly pointer = new WeakMap<WebContents, { x: number; y: number }>();
   /** Each tab's frames read by the protocol, as its last look numbered them. */
   private readonly looked = new WeakMap<WebContents, FarFrame[]>();
   private readonly worlds = new WeakMap<WebContents, FrameWorlds>();
@@ -149,6 +154,11 @@ export class PageApi {
     private readonly frames: (c: WebContents) => ReadonlyMap<string, string>,
     /** The page of a held tab asking for a file, or null after `ms` (tabs.ts). */
     private readonly fileAsk: (c: WebContents, ms: number) => Promise<FileAsk | null>,
+    /** A press leaves the person's keyboard where it is. */
+    private readonly keyboard: Pick<Keyboard, "keep">,
+    /** The person has paused in their typing, and the run still has the tab:
+     *  asked before what a press is for is looked for, as it may move. */
+    private readonly clear: (c: WebContents) => Promise<void>,
   ) {}
 
   /** The frames from other sites under a point of the tab, the top frame
@@ -305,33 +315,44 @@ export class PageApi {
   private async press(c: WebContents, x: number, y: number, into?: FramePoint): Promise<void> {
     const at = into ?? (await this.frameAt(c, x, y));
     this.pressed(c, at);
+    let done: Promise<unknown> = Promise.resolve();
+    await this.keyboard.keep(c, () => {
+      done = this.sendPress(c, x, y, at);
+      this.lands(c, done);
+      return done;
+    });
+    if (at.session) await done;
+  }
+
+  /** The press itself: settles once the page is done with it. */
+  private sendPress(c: WebContents, x: number, y: number, at: FramePoint): Promise<unknown> {
     if (c.debugger.isAttached()) {
-      // Answered once the page is done with each.
       const send = (type: string, more: object) => c.debugger.sendCommand("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, ...more }, at.session);
-      const done = Promise.all([
+      return Promise.all([
         send("mouseMoved", { button: "none" }),
         send("mousePressed", { button: "left", buttons: 1, clickCount: 1 }),
         send("mouseReleased", { button: "left", clickCount: 1 }),
       ]);
-      this.lands(c, done);
-      if (at.session) await done;
-      return;
     }
     const real = unsealed(c);
     real.sendInputEvent({ type: "mouseMove", x, y });
     real.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
     real.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
-    this.lands(c, sleep(LANDED_GUESS_MS));
+    return sleep(LANDED_GUESS_MS);
   }
 
   private pressed(c: WebContents, at: FramePoint): void {
     if (at.session) this.pressedFar.set(c, at.session);
-    else this.pressedFar.delete(c);
+    else {
+      this.pressedFar.delete(c);
+      this.pointer.set(c, { x: at.x, y: at.y });
+    }
   }
 
   /** A real press, where the thing is. */
   click(c: WebContents, target: string): Promise<void> {
     return this.inTurn(c, async () => {
+      await this.clear(c);
       this.lent(c);
       const at = await this.find(c, target, false);
       await this.press(c, at.x, at.y, at.in);
@@ -342,6 +363,7 @@ export class PageApi {
    *  field: refused before it is pressed. */
   fill(c: WebContents, target: string, text: string): Promise<void> {
     return this.inTurn(c, async () => {
+      await this.clear(c);
       this.lent(c);
       const at = await this.find(c, target, false);
       if (at.pw) throw new RunCallError("password", "that's a password field");
@@ -360,6 +382,7 @@ export class PageApi {
    *  make it on the press (the Chrome Web Store's, 12-22). */
   upload(c: WebContents, target: string, files: string[]): Promise<void> {
     return this.inTurn(c, async () => {
+      await this.clear(c);
       this.lent(c);
       if (!c.debugger.isAttached()) throw new RunCallError("failed", "the tab has no protocol now (DevTools is open on it?)");
       const at = await this.find(c, target, false);
@@ -400,19 +423,27 @@ export class PageApi {
     });
   }
 
-  /** A key down and up. The up goes through the protocol, behind the down in
-   *  the page's one line of input: its answer says the key is done with. */
+  /** A key down and up, to this tab: the protocol's keys go to whatever has the
+   *  window's keyboard, the box the person is typing in (12-26). What says the
+   *  key is done with is the answer to a pointer that doesn't move, behind it
+   *  in the page's one line of input. */
   private strike(c: WebContents, key: SiteAgentKey): void {
-    const real = unsealed(c);
     const keyCode = KEY_CODES[key];
-    real.sendInputEvent({ type: "keyDown", keyCode });
-    if (key === "Enter") real.sendInputEvent({ type: "char", keyCode: "\r" });
-    if (c.debugger.isAttached() && !this.pressedFar.has(c)) {
-      this.lands(c, c.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", key: key === "Space" ? " " : key, code: key, windowsVirtualKeyCode: KEY_VK[key] }));
-      return;
-    }
-    real.sendInputEvent({ type: "keyUp", keyCode });
-    this.lands(c, sleep(LANDED_GUESS_MS));
+    this.sendKeys(c, [
+      { type: "keyDown", keyCode, modifiers: [] },
+      ...(key === "Enter" ? [{ type: "char", keyCode: "\r", modifiers: [] } as KeySent] : []),
+      { type: "keyUp", keyCode, modifiers: [] },
+    ]);
+  }
+
+  private sendKeys(c: WebContents, keys: KeySent[]): void {
+    const real = unsealed(c);
+    for (const k of keys) real.sendInputEvent(k);
+    const landed =
+      c.debugger.isAttached() && !this.pressedFar.has(c)
+        ? c.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", button: "none", ...(this.pointer.get(c) ?? { x: 0, y: 0 }) })
+        : sleep(LANDED_GUESS_MS);
+    this.lands(c, landed);
   }
 
   async scroll(c: WebContents, by: number): Promise<void> {
@@ -464,10 +495,25 @@ export class PageApi {
 
   private async command(c: WebContents, method: string, params: Record<string, unknown>): Promise<unknown> {
     if (!CDP_ALLOWED.has(method)) throw new RunCallError("refused", `${method} isn't on the list (Accessibility.*, Page.getLayoutMetrics, Input.*): a program runs no script in a page, tab.look() and tab.read() say what is there`);
+    const takes = TAKES_KEYBOARD.has(`${method} ${params.type}`);
+    if (takes) await this.clear(c);
     this.lent(c);
     if (CDP_TYPING.has(method)) await this.notInPassword(c);
     if (!c.debugger.isAttached()) throw new RunCallError("failed", "the tab has no protocol now (DevTools is open on it?)");
     let session: string | undefined;
+    if (method === "Input.insertText") {
+      await this.insert(c, typeof params.text === "string" ? params.text : "");
+      return {};
+    }
+    if (method === "Input.dispatchKeyEvent") {
+      session = this.pressedFar.get(c);
+      if (!session) {
+        const keys = keysSent(params, KEY_CODES);
+        if (!keys) throw new RunCallError("failed", "that names no key: give key, and text for one that types");
+        this.sendKeys(c, keys);
+        return {};
+      }
+    }
     if (method === "Input.dispatchMouseEvent" && params.type === "mouseWheel" && typeof params.x === "number" && typeof params.y === "number") {
       const dx = typeof params.deltaX === "number" ? params.deltaX : 0;
       const dy = typeof params.deltaY === "number" ? params.deltaY : 0;
@@ -479,10 +525,16 @@ export class PageApi {
       if (at.session) {
         session = at.session;
         params = { ...params, x: at.x, y: at.y };
-      }
+      } else this.pointer.set(c, { x: params.x as number, y: params.y as number });
     }
-    const asked = c.debugger.sendCommand(method, params, session) as Promise<unknown>;
-    if (method.startsWith("Input.")) this.lands(c, asked);
+    let asked: Promise<unknown> = Promise.resolve();
+    const send = () => {
+      asked = c.debugger.sendCommand(method, params, session) as Promise<unknown>;
+      if (method.startsWith("Input.")) this.lands(c, asked);
+      return asked;
+    };
+    if (takes) await this.keyboard.keep(c, send);
+    else send();
     const answer = await asked;
     const json = JSON.stringify(answer ?? null);
     if (json.length > MAX_ANSWER) throw new RunCallError("failed", `the answer is ${json.length} characters, past ${MAX_ANSWER}`);

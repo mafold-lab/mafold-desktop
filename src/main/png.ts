@@ -1,9 +1,9 @@
 // The Windows taskbar has no badge count — `app.setBadgeCount` is macOS/Linux
 // only — so on Windows the number is drawn into a small overlay icon
-// (`BrowserWindow.setOverlayIcon`). That needs a PNG at runtime, and pulling an
-// image library into the main process for a red dot with a digit in it would
-// be the wrong trade: this file draws it with a 3×5 digit font and encodes the
-// PNG with node's own zlib.
+// (windowCorners.ts `taskbarBadge`, or `BrowserWindow.setOverlayIcon`, which
+// takes a PNG). Pulling an image library into the main process for a red dot
+// with a digit in it would be the wrong trade: this file draws it with a 3×5
+// digit font and encodes the PNG with node's own zlib.
 
 import { deflateSync } from "node:zlib";
 
@@ -87,10 +87,11 @@ export const badgeSize = (scale: number): number =>
 export function renderBadge(text: string, size = 16, ring: [number, number, number] = [0xee, 0xee, 0xee]): Uint8Array {
   const px = new Uint8Array(size * size * 4);
   const glyphs = [...text].map((c) => GLYPHS[c]).filter(Boolean);
-  const g = Math.max(1, Math.floor(size / 16)); // pixels per glyph dot
+  const g = Math.max(1, Math.round(size / 16)); // pixels per glyph dot
   const textW = glyphs.reduce((w, rows, i) => w + rows[0].length * g + (i ? g : 0), 0);
   const ringW = Math.max(1, Math.round(size / 16));
-  const pad = Math.max(2, Math.round(size / 8));
+  // With its ring no taller than ¾ of the slot.
+  const pad = Math.max(2, Math.min(Math.round(size / 8), Math.floor((size * 0.75 - 2 * ringW - GLYPH_H * g) / 2)));
   const h = GLYPH_H * g + 2 * pad;
   const w = Math.min(Math.max(h, textW + 2 * pad), size - 2 * ringW);
   const x0 = Math.floor((size - w) / 2);
@@ -146,8 +147,3 @@ export function renderBadge(text: string, size = 16, ring: [number, number, numb
   }
   return px;
 }
-
-export const badgePng = (count: number, size = 16, ring?: [number, number, number]): Buffer | null => {
-  const text = badgeText(count);
-  return text ? encodePng(size, size, renderBadge(text, size, ring)) : null;
-};

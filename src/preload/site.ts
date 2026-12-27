@@ -10,6 +10,7 @@
 import { ipcRenderer } from "electron";
 
 import { applyLend, type Lend } from "../shared/browserSignIn.generated";
+import { keepKeyboard } from "./keyboard";
 import { watchLogins } from "./loginForms";
 import { IPC } from "../shared/desktopHost.generated";
 
@@ -28,6 +29,9 @@ try {
 } catch {
   // No storage (a sandboxed frame, an opaque origin): nothing to sign in.
 }
+
+// Said to a run about to press elsewhere: a word is being composed here.
+keepKeyboard();
 
 try {
   watchLogins(ipcRenderer);

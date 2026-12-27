@@ -20,6 +20,9 @@
 // Flat (maximized, snapped, full screen) a window has none of it, as Windows
 // does with its own.
 //
+// And the count on its taskbar button (`badge`), which Electron can't hand over
+// at the screen's own size.
+//
 // Node-API by hand, looked up in the running program: no headers to fetch and
 // no import library naming node.exe. Built by scripts/build-window-shape.mjs.
 
@@ -29,11 +32,13 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <uxtheme.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <uchar.h>
 
 // ── the window ──
 
@@ -352,6 +357,48 @@ static bool dress(HWND h) {
   return s->shadow && s->grip;
 }
 
+// ── the count on the taskbar button ──
+
+/** RGBA, straight, as an icon of `size`×`size`: an icon's colours aren't
+ *  multiplied by their alpha, or its soft edge comes out grey. */
+static HICON icon(const uint8_t* rgba, int size) {
+  BITMAPINFO bi = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = size, .biHeight = -size, .biPlanes = 1, .biBitCount = 32}};
+  uint32_t* bits = NULL;
+  HBITMAP color = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, (void**)&bits, NULL, 0);
+  HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
+  HICON made = NULL;
+  if (color && mask) {
+    for (int i = 0; i < size * size; i++, rgba += 4) bits[i] = (uint32_t)rgba[3] << 24 | (uint32_t)rgba[0] << 16 | (uint32_t)rgba[1] << 8 | rgba[2];
+    HDC dc = CreateCompatibleDC(NULL);
+    HGDIOBJ old = SelectObject(dc, mask);
+    PatBlt(dc, 0, 0, size, size, BLACKNESS); // the alpha says it all
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    made = CreateIconIndirect(&(ICONINFO){.fIcon = TRUE, .hbmMask = mask, .hbmColor = color});
+  }
+  if (color) DeleteObject(color);
+  if (mask) DeleteObject(mask);
+  return made;
+}
+
+/** Electron's setOverlayIcon shrinks any picture to 16×16, which Windows then
+ *  blows up to the screen's scale, and hands it over with its colours already
+ *  multiplied by their alpha: smeared, in a grey ring (linsky's PC 12-25). */
+static bool badge(HWND h, const uint8_t* rgba, int size, const wchar_t* says) {
+  static const CLSID list = {0x56FDF344, 0xFD6D, 0x11D0, {0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90}};
+  static const IID list3 = {0xEA1AFB91, 0x9E28, 0x4B86, {0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF}};
+  static ITaskbarList3* bar;
+  if (!bar) {
+    if (FAILED(CoCreateInstance(&list, NULL, CLSCTX_INPROC_SERVER, &list3, (void**)&bar))) return bar = NULL, false;
+    if (FAILED(bar->lpVtbl->HrInit(bar))) return bar->lpVtbl->Release(bar), bar = NULL, false;
+  }
+  HICON made = icon(rgba, size);
+  if (!made) return false;
+  bool ok = SUCCEEDED(bar->lpVtbl->SetOverlayIcon(bar, h, made, says));
+  DestroyIcon(made); // the taskbar keeps a copy
+  return ok;
+}
+
 // ── Node-API ──
 
 typedef struct napi_env__* napi_env;
@@ -364,6 +411,7 @@ typedef napi_value (*napi_callback)(napi_env, napi_callback_info);
   X(napi_get_cb_info, (napi_env, napi_callback_info, size_t*, napi_value*, napi_value*, void**)) \
   X(napi_get_buffer_info, (napi_env, napi_value, void**, size_t*))                               \
   X(napi_get_value_double, (napi_env, napi_value, double*))                                      \
+  X(napi_get_value_string_utf16, (napi_env, napi_value, char16_t*, size_t, size_t*))             \
   X(napi_get_boolean, (napi_env, bool, napi_value*))                                             \
   X(napi_create_double, (napi_env, double, napi_value*))                                         \
   X(napi_create_array_with_length, (napi_env, size_t, napi_value*))                              \
@@ -432,6 +480,21 @@ static napi_value jsNormal(napi_env env, napi_callback_info info) {
   return out;
 }
 
+/** badge(handle, rgba, size, says): the picture on its taskbar button, straight
+ *  RGBA of size×size, and what a screen reader reads out for it. */
+static napi_value jsBadge(napi_env env, napi_callback_info info) {
+  size_t argc = 4, length = 0, said = 0;
+  napi_value argv[4];
+  void* data = NULL;
+  double size = 0;
+  char16_t says[128] = {0};
+  HWND h = window(env, info, NULL);
+  if (!h || napi_get_cb_info(env, info, &argc, argv, NULL, NULL) || argc < 4) return yes(env, false);
+  if (napi_get_buffer_info(env, argv[1], &data, &length) || napi_get_value_double(env, argv[2], &size) || napi_get_value_string_utf16(env, argv[3], says, 128, &said)) return yes(env, false);
+  if (!(size >= 1 && size <= 256) || length != (size_t)size * (size_t)size * 4) return yes(env, false);
+  return yes(env, badge(h, data, (int)size, (const wchar_t*)says));
+}
+
 __declspec(dllexport) napi_value napi_register_module_v1(napi_env env, napi_value exports) {
   HMODULE host = GetModuleHandleW(NULL);
 #define LOOK_UP(name, args)                                          \
@@ -440,7 +503,7 @@ __declspec(dllexport) napi_value napi_register_module_v1(napi_env env, napi_valu
   const struct {
     const char* name;
     napi_callback fn;
-  } fns[] = {{"cut", jsCut}, {"flat", jsFlat}, {"zoom", jsZoom}, {"normal", jsNormal}};
+  } fns[] = {{"cut", jsCut}, {"flat", jsFlat}, {"zoom", jsZoom}, {"normal", jsNormal}, {"badge", jsBadge}};
   for (size_t i = 0; i < sizeof fns / sizeof *fns; i++) {
     napi_value f;
     if (!napi_create_function(env, fns[i].name, (size_t)-1, fns[i].fn, NULL, &f)) napi_set_named_property(env, exports, fns[i].name, f);

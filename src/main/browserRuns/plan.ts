@@ -378,10 +378,32 @@ export const CDP_ALLOWED: ReadonlySet<string> = new Set([
   "Input.dispatchMouseEvent",
   "Input.dispatchKeyEvent",
   "Input.insertText",
-  "Input.imeSetComposition",
   "Input.dispatchTouchEvent",
 ]);
-export const CDP_TYPING: ReadonlySet<string> = new Set(["Input.dispatchKeyEvent", "Input.insertText", "Input.imeSetComposition"]);
+export const CDP_TYPING: ReadonlySet<string> = new Set(["Input.dispatchKeyEvent", "Input.insertText"]);
+
+export interface KeySent {
+  type: "keyDown" | "keyUp" | "char";
+  keyCode: string;
+  modifiers: Array<"alt" | "control" | "meta" | "shift">;
+}
+
+/** `Input.dispatchKeyEvent` as Electron sends it to one tab: the protocol's
+ *  own goes to whatever has the window's keyboard, the box the person is
+ *  typing in (12-26). Null when it names no key. */
+export function keysSent(params: Record<string, unknown>, codes: Readonly<Record<string, string>>): KeySent[] | null {
+  const said = (k: string) => (typeof params[k] === "string" ? (params[k] as string) : "");
+  const bits = typeof params.modifiers === "number" ? params.modifiers : 0;
+  const modifiers = (["alt", "control", "meta", "shift"] as const).filter((_, i) => bits & (1 << i));
+  const key = said("key") || said("code").replace(/^(Key|Digit)/, "") || said("text");
+  const keyCode = key === " " ? "Space" : (codes[key] ?? key);
+  const text = said("text");
+  const typed: KeySent[] = text ? [{ type: "char", keyCode: text, modifiers }] : [];
+  if (params.type === "char") return typed.length ? typed : null;
+  if (!keyCode) return null;
+  if (params.type === "keyUp") return [{ type: "keyUp", keyCode, modifiers }];
+  return [{ type: "keyDown", keyCode, modifiers }, ...(params.type === "keyDown" ? typed : [])];
+}
 
 /** How a program ended, as its page says (`wrapProgram`): its value — past
  *  `MAX_VALUE` characters of JSON, those characters as a string — or what it

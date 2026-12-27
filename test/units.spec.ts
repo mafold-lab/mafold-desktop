@@ -9,7 +9,7 @@ import { cutFor, readCornerShadow, readSavedCorners, readWindowCorners, saveWind
 import { resolveConfig, PRODUCTION } from "../src/main/config";
 import { Strings } from "../src/main/i18n";
 import { clip, RateLimit, RecentActs, uniqueName } from "../src/main/limits";
-import { badgePng, badgeSize, badgeText, encodePng, renderBadge } from "../src/main/png";
+import { badgeSize, badgeText, encodePng, renderBadge } from "../src/main/png";
 import { SiteGrants } from "../src/main/siteGrants";
 import { fit, MAC_MIN_SIZE, MIN_SIZE, minSizeFor } from "../src/main/windowState";
 import { nextZoom, readSavedZoom, saveZoom } from "../src/main/zoom";
@@ -117,10 +117,9 @@ describe("limits", () => {
 describe("badge png", () => {
   it("says the count, then 9+", () => {
     expect([0, -1, NaN, 1, 9, 10, 500].map(badgeText)).toEqual(["", "", "", "1", "9", "9+", "9+"]);
-    expect(badgePng(0)).toBeNull();
   });
   it("encodes a valid PNG of the right size", () => {
-    const png = badgePng(3, 32)!;
+    const png = encodePng(32, 32, renderBadge("3", 32));
     expect(png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
     expect(png.readUInt32BE(16)).toBe(32); // IHDR width
     expect(png.readUInt32BE(20)).toBe(32); // IHDR height
@@ -141,7 +140,7 @@ describe("badge png", () => {
   // linsky 12-17: the old badge filled the whole slot and "9+" smeared once
   // Windows shrank the one 32 px picture to 20/24 px.
   it("stays inside the slot with room around it, every digit whole", () => {
-    for (const size of [16, 20, 24, 28, 32, 40, 48]) {
+    for (const size of [16, 20, 24, 28, 32, 36, 40, 48]) {
       for (const text of ["1", "8", "9+"]) {
         const px = renderBadge(text, size);
         const a = (x: number, y: number) => px[(y * size + x) * 4 + 3];

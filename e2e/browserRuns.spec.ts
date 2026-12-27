@@ -342,6 +342,130 @@ test("an agent's own profile: made once and used again, or refused where there a
   expect(used[1]).toBe(used[0]);
 });
 
+// ops 12-26 「当他操作browser的时候 经常我打字会被中断」: Chromium gives the
+// keyboard to the tab a press lands in. The person's box keeps it — caret and
+// all, the page none the wiser — while every way a run presses still works.
+for (const box of ["textarea", "editable", "a site of theirs"] as const) {
+  test(`a run's presses leave the person's keyboard where it is: ${box}`, async () => {
+    await open();
+    await l.page.evaluate(
+      ({ kind, src }) =>
+        new Promise<void>((resolve) => {
+          const el = document.createElement(kind === "textarea" ? "textarea" : kind === "editable" ? "div" : "webview");
+          el.id = "mine";
+          el.style.cssText = "position:fixed;left:0;top:620px;width:400px;height:60px;display:flex";
+          const w = window as unknown as { __lost: number };
+          w.__lost = 0;
+          const ready = () => {
+            el.focus();
+            for (const on of [el, window]) on.addEventListener("blur", () => (w.__lost += 1));
+            resolve();
+          };
+          if (kind === "a site of theirs") {
+            el.setAttribute("partition", "persist:mafold-sites");
+            el.setAttribute("src", src);
+            el.addEventListener("dom-ready", ready, { once: true });
+          } else if (kind === "editable") {
+            el.contentEditable = "true";
+            el.textContent = "half a word";
+          } else (el as HTMLTextAreaElement).value = "half a word";
+          document.body.append(el);
+          if (kind === "a site of theirs") return;
+          ready();
+          if (kind === "editable") getSelection()!.collapse(el.firstChild, 4);
+          else (el as HTMLTextAreaElement).setSelectionRange(4, 4);
+        }),
+      { kind: box, src: `${origins.api}/third` },
+    );
+    const c = await knock();
+    const run = await start(
+      c,
+      `const tab = await browser.open(${JSON.stringify(`${origins.api}/agent-site`)});
+       await tab.click("Press me");
+       await tab.key("Space");
+       await tab.fill("Your name", "hello");
+       await tab.type(" you");
+       const at = (await tab.look()).items.find((i) => i.name === "Press me");
+       const mouse = (type) => tab.cdp("Input.dispatchMouseEvent", { type, x: at.x + 5, y: at.y + 5, button: "left", clickCount: 1 });
+       await mouse("mousePressed");
+       await mouse("mouseReleased");
+       await tab.click("Your name");
+       await tab.cdp("Input.insertText", { text: "!" });
+       await tab.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "k", text: "k" });
+       await tab.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "k" });
+       await tab.key("Backspace");`,
+    );
+    const d = await done(c, run);
+    expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+    expect(await inTab("[window.__pressed, document.getElementById('name').value].join()")).toMatch(/^3,(?=.*!)(?=.*hello)(?=.*you)[^k]*$/);
+    const at = () =>
+      l.page.evaluate(() => {
+        const a = document.activeElement as HTMLTextAreaElement;
+        return { on: a.id || a.tagName, text: a.value ?? a.textContent, lost: (window as unknown as { __lost: number }).__lost, caret: a.tagName === "TEXTAREA" ? a.selectionStart : getSelection()!.anchorOffset };
+      });
+    expect(await at()).toEqual({ on: "mine", text: box === "a site of theirs" ? "" : "half a word", lost: 0, caret: box === "a site of theirs" ? expect.any(Number) : 4 });
+  });
+}
+
+test("a run types in a frame from another site while the person's box has the keyboard", async () => {
+  await open();
+  await l.page.evaluate(() => {
+    const el = document.createElement("textarea");
+    el.id = "mine";
+    document.body.append(el);
+    el.focus();
+  });
+  const c = await knock();
+  // By way of another page: a frame from another site in a first page hangs
+  // under Playwright.
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(`${origins.api}/third`)});
+     await tab.goto(${JSON.stringify(`${origins.api}/agent-frames`)});
+     await tab.wait(500);
+     await tab.click("Card email");
+     await tab.type("a@b.c");
+     await tab.cdp("Input.insertText", { text: "!" });
+     await tab.cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "k", text: "k" });
+     await tab.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "k" });
+     await tab.click("Far button");
+     return (await tab.look()).items.map((i) => i.name);`,
+  );
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true, value: expect.arrayContaining(["Far pressed"]) });
+  const typed = await l.app.evaluate(async ({ webContents }) => {
+    const tab = webContents.getAllWebContents().filter((w) => w.getType() === "webview").sort((a, b) => b.id - a.id)[0]!;
+    const far = tab.mainFrame.framesInSubtree.find((f) => f.url.endsWith("/agent-far"))!;
+    return far.executeJavaScript("document.querySelector('input').value") as Promise<string>;
+  });
+  expect(typed).toBe("a@b.c!k");
+  expect(await l.page.evaluate(() => [document.activeElement!.id, (document.getElementById("mine") as HTMLTextAreaElement).value])).toEqual(["mine", ""]);
+});
+
+test("a press waits for the word the person's input method is composing, and for a pause in their typing", async () => {
+  await open();
+  await l.page.evaluate(() => {
+    const el = document.createElement("textarea");
+    el.id = "mine";
+    document.body.append(el);
+    el.focus();
+  });
+  const c = await knock();
+  const ime = await l.page.context().newCDPSession(l.page);
+  const value = () => l.page.evaluate(() => (document.getElementById("mine") as HTMLTextAreaElement).value);
+  await l.page.keyboard.press("x");
+  await ime.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+  const run = await start(c, `const tab = await browser.open(${JSON.stringify(`${origins.api}/agent-site`)}); console.log("open"); await tab.click("Press me");`);
+  await expect.poll(() => c.lines.some((x) => x.ev === "log" && x.text === "open")).toBe(true);
+  await new Promise((r) => setTimeout(r, 1000));
+  expect(await inTab("window.__pressed | 0")).toBe(0);
+  await ime.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+  await ime.send("Input.insertText", { text: "你好" });
+  expect(await done(c, run)).toMatchObject({ ok: true });
+  expect(await inTab("window.__pressed")).toBe(1);
+  expect(await value()).toBe("x你好");
+});
+
 // A script can reach a page ahead of the press sent before it (a busy
 // computer): where the keyboard is, is asked once the press has landed.
 test("typing right after a press or a Tab into a password field is refused, however slow the page, awaited or not", async () => {

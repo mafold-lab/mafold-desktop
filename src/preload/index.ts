@@ -11,6 +11,8 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 
+import { keepKeyboard } from "./keyboard";
+
 import {
   BROWSER_RUN_STATES,
   HOST_CAPS,
@@ -89,6 +91,7 @@ const arg = (name: string): string => {
 const webOrigin = arg("web-origin");
 
 if (webOrigin && window.location.origin === webOrigin) {
+  keepKeyboard();
   const known = new Set<string>(HOST_CAPS);
   const caps = Object.freeze(arg("caps").split(",").filter((c) => known.has(c)) as HostCap[]);
   const listeners = new Map<HostEventName, Set<(payload?: string) => void>>();

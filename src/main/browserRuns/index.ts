@@ -29,6 +29,7 @@ import { DEFAULT_PROFILE, type BrowserRow, type BrowserRunState, type BrowserRun
 import { MAX_LOG_LINE } from "./channels";
 import { Door, type DoorClient } from "./door";
 import { Gate } from "./gate";
+import { Keyboard } from "./keyboard";
 import { PageApi } from "./pageApi";
 import { callHelp, grantKey, leftOpen, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, namesToo, OWN_PROFILE, ownProfileName, pickFiles, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
 import { Runner } from "./runner";
@@ -144,6 +145,7 @@ export class BrowserRuns {
   private readonly door: Door;
   private readonly tabs: AgentTabs;
   private readonly page: PageApi;
+  private readonly keyboard = new Keyboard((c) => this.holds(c));
   private listening = false;
 
   constructor(
@@ -158,6 +160,8 @@ export class BrowserRuns {
       shell,
       (c) => this.tabs.frames(c),
       (c, ms) => this.tabs.fileAsk(c, ms),
+      this.keyboard,
+      (c) => this.clear(c),
     );
     this.door = new Door({
       name: "browser",
@@ -173,6 +177,16 @@ export class BrowserRuns {
   /** Where the door's key is (tests). */
   get keyFile(): string {
     return this.door.keyFile;
+  }
+
+  /** A press may go ahead: the person has paused in their typing, and the run
+   *  still has the tab — they may have stopped it or taken it over meanwhile. */
+  private async clear(c: WebContents): Promise<void> {
+    await this.keyboard.pause(c);
+    const run = this.runOf(c);
+    if (!run) throw new RunCallError(c.isDestroyed() ? "closed" : "ended");
+    await run.gate.pass();
+    if (run.ended) throw new RunCallError("ended");
   }
 
   /** A tab a run holds now (siteFreeze.ts). */

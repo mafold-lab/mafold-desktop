@@ -5,10 +5,11 @@
 import { app, Menu, nativeImage, nativeTheme, screen, Tray, type MenuItemConstructorOptions } from "electron";
 
 import { resourcePath } from "./paths";
-import { badgePng, badgeSize } from "./png";
+import { badgeSize, badgeText, encodePng, renderBadge } from "./png";
 import { fmtGrouped } from "../shared/units.generated";
 import type { Shell } from "./shell";
 import { restartToUpdate } from "./updater";
+import { taskbarBadge } from "./windowCorners";
 
 let tray: Tray | null = null;
 let lastLabels: string[] = [];
@@ -84,8 +85,14 @@ export function refreshTray(shell: Shell, os: "macos" | "windows" | "linux"): vo
     // No window yet: nothing to draw on, so leave it for the next refresh.
     if (w && !w.isDestroyed()) {
       drawn.badge = badge;
-      const png = badgePng(total, size, dark ? [0x20, 0x20, 0x20] : [0xf3, 0xf3, 0xf3]);
-      w.setOverlayIcon(png ? nativeImage.createFromBuffer(png) : null, png ? t("desktop.tray.unread", { count: fmtGrouped(total) }) : "");
+      const text = badgeText(total);
+      if (!text) w.setOverlayIcon(null, "");
+      else {
+        const px = renderBadge(text, size, dark ? [0x20, 0x20, 0x20] : [0xf3, 0xf3, 0xf3]);
+        const says = t("desktop.tray.unread", { count: fmtGrouped(total) });
+        // Electron's own shrinks it to 16×16 first, whatever the screen's scale.
+        if (!taskbarBadge(w, px, size, says)) w.setOverlayIcon(nativeImage.createFromBuffer(encodePng(size, size, px)), says);
+      }
     }
   } else {
     drawn.badge = badge;
