@@ -9,14 +9,16 @@
 
 import { ipcRenderer } from "electron";
 
-import { applyLend, type Lend } from "../shared/browserSignIn.generated";
+import { applyLend, PLACE_KEY, type Lend } from "../shared/browserSignIn.generated";
 import { keepKeyboard } from "./keyboard";
 import { watchLogins } from "./loginForms";
-import { IPC } from "../shared/desktopHost.generated";
+import { IPC, type PlaceSession } from "../shared/desktopHost.generated";
 
 try {
-  const said = ipcRenderer.sendSync(IPC.siteSignInTake) as { lend: Lend | null } | null;
-  if (said) {
+  const said = ipcRenderer.sendSync(IPC.siteSignInTake) as { lend?: Lend | null; place?: PlaceSession } | null;
+  // An agent's tab on a `mafold://` file or app: for this page alone.
+  if (said?.place) window.sessionStorage.setItem(PLACE_KEY, JSON.stringify(said.place));
+  if (said?.lend !== undefined) {
     applyLend(
       {
         get: (k) => window.localStorage.getItem(k),

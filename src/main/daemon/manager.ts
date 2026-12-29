@@ -129,6 +129,9 @@ export interface DaemonDeps {
   env(): Promise<NodeJS.ProcessEnv>;
   /** Ask the person in a native dialog the page cannot answer. */
   confirm(ask: Confirm): Promise<boolean>;
+  /** Who turned the bots off on this computer (keptOff.ts): the app doesn't
+   *  link it for them again by itself. */
+  keptOff?: { has(username: string): boolean; set(username: string, off: boolean): void };
   /** The page wants to hear about it. */
   emit(status: DaemonStatus): void;
   /** Open a sign-in page in the system browser; false = it couldn't be. */
@@ -281,7 +284,10 @@ export class DaemonManager {
     }
   }
 
-  async enable(username: string): Promise<DaemonEnableResult> {
+  /** `byDefault`: the app links the computer it is on by itself (cap
+   *  `daemon-default`), so nothing is asked. Somebody who turned it off here is
+   *  left alone: one we saw do it, or one signed in here whose bots are stopped. */
+  async enable(username: string, byDefault = false): Promise<DaemonEnableResult> {
     if (this.busy) return { error: "busy" };
     // Claimed before the first await: an update action asked while the dialog
     // is up is told `busy` instead of running alongside (activity center D5).
@@ -292,9 +298,15 @@ export class DaemonManager {
       no =
         before.supervisor === "foreign"
           ? { error: "foreign" }
-          : (await this.deps.confirm({ kind: "enable", handle: username, everyone: false }))
-            ? null
-            : { error: "cancelled" };
+          : byDefault && before.supervisor === "running" && before.accounts.some((a) => sameAccount(a, username))
+            ? { ready: true } // linked and running: nothing to start again
+            : byDefault
+              ? this.deps.keptOff?.has(username) || before.accounts.some((a) => sameAccount(a, username))
+                ? { error: "cancelled" }
+                : null
+              : (await this.deps.confirm({ kind: "enable", handle: username, everyone: false }))
+                ? null
+                : { error: "cancelled" };
     } catch (e) {
       this.busy = false;
       throw e;
@@ -303,6 +315,7 @@ export class DaemonManager {
       this.busy = false;
       return no;
     }
+    this.deps.keptOff?.set(username, false);
     this.enabling = username;
     try {
       const env = await this.deps.env();
@@ -514,6 +527,7 @@ export class DaemonManager {
       const outcome = actionOutcome(r, await this.settled({ stop: username, everyone }));
       this.busy = false;
       if (!outcome) {
+        this.deps.keptOff?.set(username, true);
         this.setTask(null);
         return { ok: true };
       }

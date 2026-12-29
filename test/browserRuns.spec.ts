@@ -94,6 +94,8 @@ describe("the program's calls", () => {
     expect(call({ op: "click", tab: 7, target: "Sign in" })).toEqual({ op: "click", tab: 7, target: "Sign in" });
     expect(call({ op: "click", tab: 7, target: "" })).toBeNull();
     expect(call({ op: "fill", tab: 7, target: "Email", text: "" })).toEqual({ op: "fill", tab: 7, target: "Email", text: "" });
+    expect(call({ op: "select", tab: 7, target: "Country", option: "France" })).toEqual({ op: "select", tab: 7, target: "Country", option: "France" });
+    expect(call({ op: "select", tab: 7, target: "Country", option: "" })).toBeNull();
     expect(call({ op: "upload", tab: 7, target: "Browse", files: ["a.zip"] })).toEqual({ op: "upload", tab: 7, target: "Browse", files: ["a.zip"] });
     expect(call({ op: "upload", tab: 7, target: "Browse", files: [] })).toBeNull();
     expect(call({ op: "upload", tab: 7, target: "Browse", files: [7] })).toBeNull();
@@ -153,6 +155,7 @@ describe("the words a program runs in", () => {
        console.log("opened", tab.id, { n: 1 });
        await tab.click("Sign in");
        await tab.fill("Email", "a@b.c");
+       await tab.select("Country", "France");
        await tab.key("Enter");
        await tab.wait("Welcome", { timeout: 2000 });
        await tab.wait(300);
@@ -172,6 +175,7 @@ describe("the words a program runs in", () => {
       { op: "open", url: "https://example.com" },
       { op: "click", tab: 41, target: "Sign in" },
       { op: "fill", tab: 41, target: "Email", text: "a@b.c" },
+      { op: "select", tab: 41, target: "Country", option: "France" },
       { op: "key", tab: 41, key: "Enter" },
       { op: "wait", tab: 41, text: "Welcome", ms: 2000 },
       { op: "wait", tab: 41, ms: 300 },

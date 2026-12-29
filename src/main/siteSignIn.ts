@@ -16,7 +16,7 @@ import { log } from "./log";
 import { originOf } from "./policy";
 import type { Shell } from "./shell";
 import { siteSessionOf } from "./siteSessions";
-import { DEFAULT_PROFILE, IPC, SITE_INCOGNITO_PARTITION, SITE_PARTITION, type SiteSignIn } from "../shared/desktopHost.generated";
+import { DEFAULT_PROFILE, IPC, type PlaceSession, SITE_INCOGNITO_PARTITION, SITE_PARTITION, type SiteSignIn } from "../shared/desktopHost.generated";
 
 const PRELOAD_ID = "mafold-site-signin";
 
@@ -52,15 +52,18 @@ export function lentTo(ses: Session): SiteSignIn["lend"] | undefined {
 }
 
 /** Is this site tab showing a mafold.com page signed in with what was lent?
- *  A browser run stops there (browserRuns/pageApi.ts): it would be the person. */
+ *  A browser run stops there (browserRuns/pageApi.ts): it would be the person.
+ *  Not the one page that draws a `mafold://` file or app for the run
+ *  (browserRuns/tabs.ts `placed`): there is nothing else of theirs in it. */
 export function showsLentMafold(shell: Shell, contents: WebContents): boolean {
   if (!lentTo(contents.session)) return false;
-  return contents.mainFrame.framesInSubtree.some((f) => originOf(f.url) === shell.cfg.webOrigin);
+  const placed = !!shell.browserRuns?.placed(contents);
+  return contents.mainFrame.framesInSubtree.some((f) => originOf(f.url) === shell.cfg.webOrigin && !(placed && !f.parent));
 }
 
 /** The preload's question, answered for a mafold.com main frame of a site
  *  tab, and nothing else. */
-function answer(shell: Shell, e: IpcMainEvent): { lend: SiteSignIn["lend"] } | null {
+function answer(shell: Shell, e: IpcMainEvent): { lend?: SiteSignIn["lend"]; place?: PlaceSession } | null {
   const frame = e.senderFrame;
   const c = e.sender;
   if (!frame || c.getType() !== "webview") return null;
@@ -69,7 +72,8 @@ function answer(shell: Shell, e: IpcMainEvent): { lend: SiteSignIn["lend"] } | n
   if (frame.processId !== main.processId || frame.routingId !== main.routingId) return null;
   if (originOf(frame.url) !== shell.cfg.webOrigin) return null;
   const lend = lentTo(c.session);
-  return lend === undefined ? null : { lend };
+  const place = shell.browserRuns?.placeFor(c, frame.url);
+  return lend === undefined && !place ? null : { ...(lend === undefined ? {} : { lend }), ...(place ? { place } : {}) };
 }
 
 export function registerSiteSignIn(shell: Shell): void {

@@ -8,13 +8,11 @@
 
 import { desktopCapturer, shell as electronShell, systemPreferences } from "electron";
 
+import type { ComputerGrants } from "../../shared/desktopHost.generated";
 import { log } from "../log";
 import type { Driver } from "./driver";
 
-export interface Grants {
-  accessibility: boolean;
-  screen: boolean;
-}
+export type Grants = ComputerGrants;
 
 /** What the driver says of them. A system that has no such setting says
  *  nothing, and needs none. */

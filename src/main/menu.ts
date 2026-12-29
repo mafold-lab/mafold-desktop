@@ -3,7 +3,7 @@
 // shortcuts: each item below sends a `command` the page maps to what it
 // already does from the keyboard.
 
-import { app, BrowserWindow, Menu, webContents, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, Menu, webContents, type MenuItemConstructorOptions, type WebContents } from "electron";
 
 import { zoomPage } from "./pageZoom";
 import type { Shell } from "./shell";
@@ -60,8 +60,13 @@ export function buildMenu(shell: Shell, os: "macos" | "windows" | "linux"): Menu
   // The Desks the main page draws (deskWindow.ts) and its drag layer
   // (deskDrag.ts) are blank documents only that page writes: reloading one
   // would empty it, and its size is the page's.
+  // A site's DevTools (sites.ts) reload the site, never the page behind them;
+  // their own size is theirs.
+  const inspected = (f: WebContents | null) =>
+    f && webContents.getAllWebContents().find((c) => !c.isDestroyed() && c.getType() === "webview" && c.devToolsWebContents === f);
   const page = () => {
     const f = webContents.getFocusedWebContents();
+    if (inspected(f)) return null;
     if (f && (shell.desk?.isDrawn(f) || shell.deskDrag?.owns(f))) return null;
     if (f && !f.isDestroyed() && f !== shell.page && (f.getType() === "webview" || BrowserWindow.fromWebContents(f))) return f;
     return shell.page && !shell.page.isDestroyed() ? shell.page : null;
@@ -73,7 +78,7 @@ export function buildMenu(shell: Shell, os: "macos" | "windows" | "linux"): Menu
   const view: MenuItemConstructorOptions = {
     label: t("desktop.menu.view"),
     submenu: [
-      { label: t("desktop.menu.reload"), accelerator: "CmdOrCtrl+R", click: () => page()?.reload() },
+      { label: t("desktop.menu.reload"), accelerator: "CmdOrCtrl+R", click: () => (inspected(webContents.getFocusedWebContents()) ?? page())?.reload() },
       { type: "separator" },
       { label: t("desktop.menu.actualSize"), accelerator: "CmdOrCtrl+0", click: zoomBy("reset") },
       { label: t("desktop.menu.zoomIn"), accelerator: "CmdOrCtrl+Plus", click: zoomBy("in") },

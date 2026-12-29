@@ -1,5 +1,6 @@
 // Fetch the driver agents' computer runs work through (src/main/computerRuns/:
-// Cua Driver, MIT, https://github.com/trycua/cua) into bin/darwin-<arch>/, at
+// Cua Driver, MIT, https://github.com/trycua/cua, with our patches in cua/,
+// built by .github/workflows/cua-driver.yml) into bin/darwin-<arch>/, at
 // exactly the version and checksums pinned in cua.lock.json — as fetch-cli.mjs
 // does the mafold cli. Its socket's words are its own and may change with a
 // version: raise the pin only with test/computerRuns.spec.ts and a run on a Mac.
@@ -58,6 +59,7 @@ for (const [target, dir] of Object.entries(TARGETS)) {
 
 if (args.has("--check")) {
   const out = execFileSync(join(root, "bin", `${process.platform}-${process.arch}`, "cua-driver"), ["--version"], { encoding: "utf8", timeout: 60_000 });
-  if (!out.includes(lock.version)) throw new Error(`cua-driver says it is ${out.trim()}, not ${lock.version}`);
+  // Our own builds (…-mafold.<n>) say upstream's version.
+  if (!out.includes(lock.version.replace(/-mafold\.\d+$/, ""))) throw new Error(`cua-driver says it is ${out.trim()}, not ${lock.version}`);
   console.log(`✓ cua-driver ${lock.version} runs here`);
 }

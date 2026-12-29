@@ -14,6 +14,7 @@ import { readSavedAppearance } from "./appearance";
 import { launchedAtLogin, makeAutostart } from "./autostart";
 import { registerBridge } from "./bridge";
 import { BrowserProfiles } from "./browserProfiles";
+import { WeChatStickers } from "./wechat";
 import { ChatWindows } from "./chatWindows";
 import { leaveOut } from "./chrome";
 import { DeskDragLayer } from "./deskDrag";
@@ -28,6 +29,7 @@ import { LoginStore } from "./siteLogins/store";
 import { ProcessSampler } from "./processMetrics";
 import { coverBounds, coverUp } from "./cover";
 import { cliPaths } from "./daemon/cli";
+import { KeptOff } from "./daemon/keptOff";
 import { confirmText, DaemonManager } from "./daemon/manager";
 import { cliEnv } from "./daemon/shellEnv";
 import { deepLinkInArgv, parseDeepLink } from "./deeplink";
@@ -44,8 +46,9 @@ import { closeTabOnKey, guardSites } from "./sites";
 import { SavedFiles } from "./savedFiles";
 import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
 import { ComputerRuns, computerRunsConfirm } from "./computerRuns";
+import { loadDesktops } from "./computerRuns/desktops";
 import { loadHands } from "./computerRuns/hands";
-import { createTray, refreshTray, trayLabels } from "./tray";
+import { createTray, refreshTray, trayLabels, trayPress } from "./tray";
 import { initUpdater } from "./updater";
 import { createMainWindow, saveWindowState } from "./window";
 import { loader, versionWith } from "../loader/handle";
@@ -158,6 +161,9 @@ if (!app.requestSingleInstanceLock()) {
     // sessions of those brought in before are guarded here, before the page
     // can show one.
     if (os === "macos") s.browserProfiles = new BrowserProfiles(s);
+    // The stickers WeChat keeps here (cap `wechat-stickers`): nothing is looked at
+    // until the page asks and the person says yes.
+    if (os !== "linux") s.wechat = WeChatStickers.on(s, os);
     // An agent's browser program, run here (cap `browser-runs`): its door is
     // open while the page listens — the page shows the agents' tabs — and
     // every run stops when it stops, or the app quits.
@@ -168,8 +174,11 @@ if (!app.requestSingleInstanceLock()) {
     // (`desktop.js@`) doesn't offer it.
     const cua = cfg.test?.cua ?? resourcePath("bin", `${process.platform}-${process.arch}`, "cua-driver");
     const hands = os !== "windows" && existsSync(cua) ? loadHands(cfg.test?.hands) : null;
-    if (hands) s.computerRuns = new ComputerRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), exe: cua, hands, confirm: computerRunsConfirm(s) });
-    else leaveOut("computer-runs");
+    if (hands) s.computerRuns = new ComputerRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), exe: cua, hands, desktops: loadDesktops(cfg.test), confirm: computerRunsConfirm(s) });
+    else {
+      leaveOut("computer-runs");
+      leaveOut("computer-access");
+    }
     s.onSubscribe((name) => {
       if (name === "browser-runs") s.browserRuns?.listen();
       if (name === "computer-runs") s.computerRuns?.listen();
@@ -258,6 +267,7 @@ if (!app.requestSingleInstanceLock()) {
         });
         return r.response === 0;
       },
+      keptOff: new KeptOff(join(app.getPath("userData"), "bots-off.json")),
       emit: (status) => s.emit("daemon", JSON.stringify(status)),
       openExternal: (url) => s.openExternal(url, "runtime-login"),
       emitLogs: (frame) => s.emit("logs", JSON.stringify(frame)),
@@ -325,6 +335,7 @@ if (!app.requestSingleInstanceLock()) {
       (globalThis as Record<string, unknown>).__mafoldTest = {
         deepLink: (url: string) => openDeepLink(url),
         trayLabels: () => trayLabels(),
+        trayPress: (label: string) => trayPress(label),
         unread: () => s.unread,
         notificationsShown: () => notificationsShown(),
         notifyPermission: () => notifyPermission(),

@@ -25,7 +25,10 @@ import {
   type BrowserImportResult,
   type ProfilePin,
   type SiteProfileInfo,
+  type BrowserKind,
+  type BrowserNone,
   type BrowserProfile,
+  type WeChatStickersResult,
   type BrowserSite,
   type BrowserSitesResult,
   type CliInstallResult,
@@ -72,7 +75,8 @@ import {
   type RuntimeLoginResult,
   type RuntimeLoginStart,
   type BrowserRunsEvent,
-  type ComputerRunFace,
+  ComputerGrants,
+  ComputerRunFace,
   type ComputerRunsEvent,
   type BrowserRunState,
   type SiteSignIn,
@@ -166,12 +170,21 @@ if (webOrigin && window.location.origin === webOrigin) {
           browserRuns: {
             tab: (ask: string, tab: number | null) => ipcRenderer.send(IPC.browserRunsTab, ask, tab),
             row: (ask: string, row: unknown) => ipcRenderer.send(IPC.browserRunsRow, ask, row),
+            place: (ask: string, who: unknown) => ipcRenderer.send(IPC.browserRunsPlace, ask, who),
             stop: (run: string) => ipcRenderer.send(IPC.browserRunsStop, run),
             control: (run: string, to: "you" | "agent") => ipcRenderer.send(IPC.browserRunsControl, run, to),
           },
         }
       : null),
     ...(caps.includes("computer-runs") ? { computerRuns: { face: (agent: string, face: ComputerRunFace) => ipcRenderer.send(IPC.computerRunsFace, agent, face) } } : null),
+    ...(caps.includes("computer-access")
+      ? {
+          computerAccess: {
+            read: (): Promise<ComputerGrants | null> => ipcRenderer.invoke(IPC.computerAccessRead),
+            open: (which: keyof ComputerGrants): Promise<void> => ipcRenderer.invoke(IPC.computerAccessOpen, which),
+          },
+        }
+      : null),
     ...(caps.includes("site-freeze")
       ? { freezeSite: (tab: number, frozen: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.siteFreeze, tab, frozen) }
       : null),
@@ -215,10 +228,20 @@ if (webOrigin && window.location.origin === webOrigin) {
           },
         }
       : null),
+    ...(caps.includes("wechat-stickers")
+      ? {
+          wechat: {
+            stickers: (): Promise<WeChatStickersResult> => ipcRenderer.invoke(IPC.wechatStickers),
+            thumbs: (ids: string[]): Promise<(Uint8Array | null)[]> => ipcRenderer.invoke(IPC.wechatThumbs, ids),
+            read: (id: string): Promise<Uint8Array | null> => ipcRenderer.invoke(IPC.wechatRead, id),
+          },
+        }
+      : null),
     ...(caps.includes("browser-profiles")
       ? {
           browsers: {
             list: (): Promise<BrowserProfile[]> => ipcRenderer.invoke(IPC.browsersList),
+            whyNone: (browser: BrowserKind): Promise<BrowserNone> => ipcRenderer.invoke(IPC.browsersWhyNone, browser),
             sites: (id: string): Promise<BrowserSitesResult> => ipcRenderer.invoke(IPC.browsersSites, id),
             import: (id: string, sites?: string[]): Promise<BrowserImportResult> =>
               sites === undefined ? ipcRenderer.invoke(IPC.browsersImport, id) : ipcRenderer.invoke(IPC.browsersImport, id, sites),
@@ -356,6 +379,8 @@ if (webOrigin && window.location.origin === webOrigin) {
               deliver({ kind: "row", ask: e.ask as string, run: e.run as string, agent: e.agent as string, ...close });
             } else if (e.kind === "resume" && str(e.ask) && str(e.run) && str(e.agent) && str(e.profile) && str(e.tab)) {
               deliver({ kind: "resume", ask: e.ask as string, run: e.run as string, agent: e.agent as string, profile: e.profile as string, tab: e.tab as string });
+            } else if (e.kind === "place" && str(e.ask) && str(e.run) && str(e.agent) && str(e.place)) {
+              deliver({ kind: "place", ask: e.ask as string, run: e.run as string, agent: e.agent as string, place: e.place as string });
             }
           } catch {
             /* a malformed frame is dropped */
@@ -453,7 +478,7 @@ if (webOrigin && window.location.origin === webOrigin) {
     setWindowCorner: (radius: number | WindowCorners | null) => ipcRenderer.send(IPC.setWindowCorner, radius),
     daemon: {
       status: (): Promise<DaemonStatus> => ipcRenderer.invoke(IPC.daemonStatus),
-      enable: (username: string): Promise<DaemonEnableResult> => ipcRenderer.invoke(IPC.daemonEnable, username),
+      enable: (username: string, opts?: { byDefault?: boolean }): Promise<DaemonEnableResult> => ipcRenderer.invoke(IPC.daemonEnable, username, opts?.byDefault === true),
       disable: (username: string): Promise<DaemonDisableResult> => ipcRenderer.invoke(IPC.daemonDisable, username),
       restart: (name: string, username?: string): Promise<BotRestartResult> =>
         username === undefined ? ipcRenderer.invoke(IPC.daemonRestart, name) : ipcRenderer.invoke(IPC.daemonRestart, name, username),

@@ -81,7 +81,8 @@ mac:
     - target: zip
       arch: [arm64, x64]
   extendInfo:
-    NSMicrophoneUsageDescription: Mafold uses the microphone when you dictate a message.
+    NSMicrophoneUsageDescription: Mafold uses the microphone when you dictate a message or make a call.
+    NSCameraUsageDescription: Mafold uses the camera when you turn it on in a call.
 
 dmg:
   artifactName: Mafold-${version}-${arch}.dmg

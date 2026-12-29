@@ -8,8 +8,11 @@
     <!-- V8 compiles JavaScript at runtime. -->
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
-    <!-- Dictation (mafold-web lib/dictate.ts) records from the microphone. -->
+    <!-- Dictation (mafold-web lib/dictate.ts) and calls record from the microphone. -->
     <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <!-- A call with the camera on (mafold-web lib/callMedia.ts). -->
+    <key>com.apple.security.device.camera</key>
     <true/>
   </dict>
 </plist>

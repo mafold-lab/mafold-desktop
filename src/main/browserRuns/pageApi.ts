@@ -22,6 +22,7 @@ import { unsealed } from "../sites";
 import type { SiteAgentKey, SiteAgentLook } from "../../shared/desktopHost.generated";
 import { farFrames, frameOffset, FrameWorlds, framePath, scrollIn, type FarFrame, type FramePoint, type Send } from "./frames";
 import type { Keyboard } from "./keyboard";
+import { MENU_JS, PICKER_TYPES } from "./pickers";
 import { CDP_ALLOWED, CDP_TYPING, keysSent, type KeySent, LOAD_MS, MAX_ANSWER, MAX_READ, RunCallError } from "./plan";
 import type { FileAsk } from "./tabs";
 
@@ -39,20 +40,29 @@ const SHOT_MS = 5_000;
 const FILE_ASK_MS = 6_000;
 const NOT_DRAWN = "the tab isn't drawn (the page hides it), so there is nothing to take a picture of";
 
-/** The thing a `click` or a `fill` means, by a ref from the last look or the
- *  words on it — among what the last look saw, then in the page as it is, so
- *  a program needn't look first: scrolled into view, where it is now, and
- *  whether it is a password field. `select`: what is in a field is selected,
- *  for `fill` to write over. */
+/** The options a program hears a list has, at most. */
+const MAX_OPTIONS = 40;
+
+/** The thing `target` names, or null, as source: by a ref from the last look
+ *  or the words on it — among what the last look saw, then in the page as it
+ *  is, so a program needn't look first. `lists`: a list called that comes
+ *  before anything else that is. */
+const thingJs = (target: string, lists = false): string => `(() => {
+  const want = ${JSON.stringify(target)}, refs = window.__mfRefs || new Map(), at = refs.get(want);
+  if (at && at.isConnected) return at;
+  const said = ${NAME_JS};
+  const pick = (all) => all.find((e) => said(e) === want) || all.find((e) => said(e).startsWith(want + " ")) || all.find((e) => said(e).includes(want));
+  const shown = (e) => { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; };
+  const seen = [...refs.values()].filter((e) => e.isConnected), now = ${PRESSABLES_JS}().filter(shown), list = (e) => e.tagName === "SELECT";
+  return (${lists} && (pick(seen.filter(list)) || pick(now.filter(list)))) || pick(seen) || pick(now) || null;
+})()`;
+
+/** The thing a `click` or a `fill` means: scrolled into view, where it is now,
+ *  whether it is a password field, and whether it is `set` rather than pressed
+ *  or typed into — a list, or a field with a picker (pickers.ts). `select`:
+ *  what is in a field is selected, for `fill` to write over. */
 export const findScript = (target: string, select: boolean): string => `(() => {
-  const want = ${JSON.stringify(target)}, refs = window.__mfRefs || new Map();
-  let el = refs.get(want);
-  if (!el || !el.isConnected) {
-    const said = ${NAME_JS};
-    const pick = (all) => all.find((e) => said(e) === want) || all.find((e) => said(e).startsWith(want + " ")) || all.find((e) => said(e).includes(want));
-    const shown = (e) => { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; };
-    el = pick([...refs.values()].filter((e) => e.isConnected)) || pick(${PRESSABLES_JS}().filter(shown));
-  }
+  const el = ${thingJs(target)};
   if (!el) return null;
   const pw = el.tagName === "INPUT" && el.type === "password";
   el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
@@ -62,8 +72,48 @@ export const findScript = (target: string, select: boolean): string => `(() => {
     else if (el.isContentEditable) { const d = el.ownerDocument, r = d.createRange(); r.selectNodeContents(el); const s = d.defaultView.getSelection(); s.removeAllRanges(); s.addRange(r); }
   }
   const r = (${BOX_JS})(el);
-  return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h), pw };
+  return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h), pw, ...(${MENU_JS}(el) ? { set: "list" } : el.tagName === "SELECT" || (el.tagName === "INPUT" && ${JSON.stringify(PICKER_TYPES)}.includes(el.type)) ? { set: "field" } : {}) };
 })()`;
+
+/** Set a list to one of its options — by the option's words, else its value,
+ *  else words that hold it — or a field with a picker to a value, and say
+ *  `input` and `change` to the page, as Playwright's `selectOption` does:
+ *  what is then set, or why it wasn't. `lists`: only a list will do. */
+export const setScript = (target: string, to: string, lists: boolean): string => `(() => {
+  const el = ${thingJs(target, lists)}, to = ${JSON.stringify(to)};
+  if (!el) return null;
+  const tag = el.tagName, clean = (s) => s.replace(/\\s+/g, " ").trim();
+  if (tag !== "SELECT" && (${lists} || tag !== "INPUT")) return { not: tag.toLowerCase() };
+  if (el.matches(":disabled")) return { disabled: clean(${NAME_JS}(el)) };
+  const said = () => { for (const t of ["input", "change"]) el.dispatchEvent(new Event(t, { bubbles: true, composed: true })); };
+  el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  if (tag === "INPUT") {
+    if (el.readOnly) return { disabled: clean(${NAME_JS}(el)) };
+    const had = el.value;
+    el.value = to;
+    if (to && (el.type === "color" ? el.value !== to.toLowerCase() : !el.value)) { el.value = had; return { type: el.type }; }
+    if (el.value !== had) said();
+    return { value: el.value, label: el.value };
+  }
+  const all = [...el.options], words = (o) => clean(o.label), low = to.toLowerCase();
+  const o = all.find((o) => words(o) === to) || all.find((o) => o.value === to) || (low && all.find((o) => words(o).toLowerCase().includes(low)));
+  if (!o) return { options: all.slice(0, ${MAX_OPTIONS}).map(words), more: Math.max(0, all.length - ${MAX_OPTIONS}) };
+  if (o.matches(":disabled")) return { disabled: words(o) };
+  if (!o.selected) { o.selected = true; said(); }
+  return { value: o.value, label: words(o) };
+})()`;
+
+type Set = { value: string; label: string } | { not: string } | { disabled: string } | { type: string } | { options: string[]; more: number };
+
+/** How a field with a picker takes its value. */
+const WRITTEN: Record<(typeof PICKER_TYPES)[number], string> = {
+  date: "2026-12-31",
+  month: "2026-12",
+  week: "2026-W53",
+  time: "18:30",
+  "datetime-local": "2026-12-31T18:30",
+  color: "#ff8800",
+};
 
 /** Things a look may list, the tab's frames together. */
 const MAX_ITEMS = 300;
@@ -73,10 +123,11 @@ const FRAME_MS = 3_000;
 /** A ref a look gave a thing in a frame it read by the protocol: `f2.e5`. */
 const FAR_REF = /^f(\d+)\.(e\d+)$/;
 
-type Box = { x: number; y: number; w: number; h: number; pw: boolean };
+/** `set`: a list a press doesn't open, or another thing a `fill` sets. */
+type Box = { x: number; y: number; w: number; h: number; pw: boolean; set?: "list" | "field" };
 /** Where a thing's middle is in the top frame, and in a frame's own session
  *  when it is in one. */
-type Found = { x: number; y: number; pw: boolean; in?: FramePoint };
+type Found = { x: number; y: number; pw: boolean; set?: Box["set"]; in?: FramePoint };
 
 /** A look in a frame read by the protocol — unless the frame around it reads
  *  it already (`about:srcdoc` names another origin to the protocol, 12-20). */
@@ -111,12 +162,42 @@ export const PASSWORD_SCRIPT = `(() => {
 /** The page's words, as many as a read carries. */
 const READ_SCRIPT = `(() => ({ url: location.href, title: document.title, text: (document.body ? document.body.innerText : "").replace(/[ \\t]+/g, " ").replace(/\\n\\s*\\n+/g, "\\n").slice(0, ${MAX_READ}) }))()`;
 
+/** The same words of a frame read by the protocol, unless the frame around it
+ *  reads it already. */
+const FAR_READ_SCRIPT = `(() => {
+  let reached = null;
+  try { reached = window.frameElement; } catch {}
+  return reached ? "" : ${READ_SCRIPT}.text;
+})()`;
+
+/** What a frame shows, as a mark that changes with it — "" while it shows
+ *  nothing, or is on its way in: an animation that has an end hasn't reached
+ *  it (a spinner has none). */
+const SHOWN_SCRIPT = `(() => {
+  const b = document.body;
+  if (!b || !(b.innerText.trim() || b.querySelector("canvas,img,video,input,button"))) return "";
+  if (document.getAnimations().some((a) => a.playState === "running" && a.effect && isFinite(a.effect.getComputedTiming().endTime))) return "";
+  return b.innerText.length + "/" + b.getElementsByTagName("*").length;
+})()`;
+const STALE_SHOTS = 3;
+const ENTER_MS = 3_000;
+const ENTER_POLL_MS = 150;
+
+/** What a look carries of a page's words (pageScripts.ts `LOOK_SCRIPT`). */
+const LOOK_WORDS = 4_000;
+const joined = (top: string, frames: string[], max: number): string => [top, ...frames].filter((t) => t.trim()).join("\n").slice(0, max);
+
 const hasText = (text: string): string => `(() => !!document.body && document.body.innerText.includes(${JSON.stringify(text)}))()`;
 
 /** `p`, or null once `ms` went by or it failed. */
 const within = <T>(ms: number, p: Promise<T>): Promise<T | null> => Promise.race([p.catch(() => null), sleep(ms).then(() => null)]);
 
 const inWorld = async <T>(c: WebContents, code: string): Promise<T> => (await unsealed(c).executeJavaScriptInIsolatedWorld(WORLD, [{ code }])) as T;
+
+/** `inWorld` for a poll, which has an end of its own: Electron holds a script
+ *  until the page has loaded, and one that never does would hold the poll. */
+const askWorld = <T>(c: WebContents, code: string): Promise<T | null> => within(ASK_MS, inWorld<T>(c, code));
+const ASK_MS = 1_000;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -159,6 +240,8 @@ export class PageApi {
     /** The person has paused in their typing, and the run still has the tab:
      *  asked before what a press is for is looked for, as it may move. */
     private readonly clear: (c: WebContents) => Promise<void>,
+    /** Something the program should know, in its log. */
+    private readonly say: (c: WebContents, text: string) => void,
   ) {}
 
   /** The frames from other sites under a point of the tab, the top frame
@@ -218,6 +301,37 @@ export class PageApi {
     return { url: c.getURL(), title: c.getTitle() };
   }
 
+  /** What a page of ours that draws a `mafold://` place says of it (its root's
+   *  `data-place`, mafold-web components/PlaceAlone.tsx): "ready", or why not. "" when it has said
+   *  nothing for `ms`. */
+  async placeSaid(c: WebContents, ms: number): Promise<string> {
+    const until = Date.now() + ms;
+    for (;;) {
+      if (c.isDestroyed()) throw new RunCallError("closed", "that tab is gone");
+      const said = (await askWorld<string>(c, `document.documentElement.dataset.place || ""`)) ?? "";
+      if (said || Date.now() >= until) return said;
+      await sleep(POLL_MS);
+    }
+  }
+
+  /** Until a place's frames show the same thing twice running, or
+   *  `ENTER_MS`: an app has a quiet moment between its shell and its data. An app of ours is up for the page once its document has
+   *  loaded; its data and its fade come after, and a picture taken as it
+   *  opened was of an empty page (12-28). */
+  async placeDrawn(c: WebContents): Promise<void> {
+    const until = Date.now() + ENTER_MS;
+    let last = "";
+    while (!c.isDestroyed() && Date.now() < until) {
+      const frames = await this.farFrames(c);
+      if (!frames.length) return;
+      const shown = await Promise.all(frames.map((f) => within(ASK_MS, this.inFrame<string>(c, f, SHOWN_SCRIPT))));
+      const now = shown.every(Boolean) ? shown.join(" ") : "";
+      if (now && now === last) return;
+      last = now;
+      await sleep(ENTER_POLL_MS);
+    }
+  }
+
   /** The frames of a held tab its top frame's script can't read (frames.ts),
    *  none when the debugger isn't ours. */
   private async farFrames(c: WebContents): Promise<FarFrame[]> {
@@ -258,12 +372,24 @@ export class PageApi {
         if (seen.items.length >= MAX_ITEMS) break;
       }
     }
+    seen.text = joined(seen.text, await this.placeWords(c), LOOK_WORDS);
     return seen;
+  }
+
+  /** The words in the frames of a `mafold://` page. An app of ours, or an HTML
+   *  file, is a frame there: without them the agent had an app's buttons and
+   *  not a word of it (12-28). Any other site's frames are mostly ads', and
+   *  stay out of its text. */
+  private async placeWords(c: WebContents): Promise<string[]> {
+    if (!this.shell.browserRuns?.placed(c)) return [];
+    const said = await Promise.all((await this.farFrames(c)).map((f) => within(FRAME_MS, this.inFrame<string>(c, f, FAR_READ_SCRIPT))));
+    return said.filter((t): t is string => typeof t === "string" && !!t.trim());
   }
 
   async read(c: WebContents): Promise<{ url: string; title: string; text: string }> {
     this.lent(c);
-    return inWorld(c, READ_SCRIPT);
+    const said = await inWorld<{ url: string; title: string; text: string }>(c, READ_SCRIPT);
+    return { ...said, text: joined(said.text, await this.placeWords(c), MAX_READ) };
   }
 
   /** Where the thing's middle is now, in the tab's top frame, and whether it
@@ -277,7 +403,7 @@ export class PageApi {
       if (found) return found;
     } else {
       const box = await inWorld<Box | null>(c, findScript(target, select));
-      if (box) return { x: Math.round(box.x + box.w / 2), y: Math.round(box.y + box.h / 2), pw: box.pw };
+      if (box) return { x: Math.round(box.x + box.w / 2), y: Math.round(box.y + box.h / 2), pw: box.pw, set: box.set };
       if (!/^e\d+$/.test(target)) {
         for (const f of await this.farFrames(c)) {
           const found = await this.findIn(c, f, target, select);
@@ -302,7 +428,7 @@ export class PageApi {
     if (!at) return null;
     const mx = box.x + box.w / 2;
     const my = box.y + box.h / 2;
-    const found: Found = { x: Math.round(mx + at.x), y: Math.round(my + at.y), pw: box.pw };
+    const found: Found = { x: Math.round(mx + at.x), y: Math.round(my + at.y), pw: box.pw, set: box.set };
     if (f.session === undefined) return found;
     if (f.root) return { ...found, in: { session: f.session, x: Math.round(mx), y: Math.round(my) } };
     const own = [...this.frames(c)].find(([, s]) => s === f.session)?.[0];
@@ -349,24 +475,65 @@ export class PageApi {
     }
   }
 
-  /** A real press, where the thing is. */
+  /** A real press, where the thing is. On a list it only takes the keyboard
+   *  there (pickers.ts), and the program hears how to pick. */
   click(c: WebContents, target: string): Promise<void> {
     return this.inTurn(c, async () => {
       await this.clear(c);
       this.lent(c);
       const at = await this.find(c, target, false);
       await this.press(c, at.x, at.y, at.in);
+      if (at.set === "list") this.say(c, `${JSON.stringify(target)} is a list, and a press doesn't open it: tab.select(${JSON.stringify(target)}, option) picks one, tab.look() says what it has`);
     });
   }
 
-  /** Press a field, and write `text` over what is in it. Never a password
-   *  field: refused before it is pressed. */
+  /** Pick an option of a list: a press can't, as the open list isn't the
+   *  page's (pickers.ts). */
+  select(c: WebContents, target: string, option: string): Promise<{ value: string; label: string }> {
+    return this.inTurn(c, async () => {
+      await this.clear(c);
+      this.lent(c);
+      return this.set(c, target, option, true);
+    });
+  }
+
+  /** `setScript` where the thing is, as `find` looks for it. */
+  private async set(c: WebContents, target: string, to: string, lists: boolean): Promise<{ value: string; label: string }> {
+    const far = FAR_REF.exec(target);
+    let said: Set | null = null;
+    if (far) {
+      const f = this.looked.get(c)?.[Number(far[1]) - 1];
+      if (f) said = await within(FRAME_MS, this.inFrame<Set | null>(c, f, setScript(far[2], to, lists)));
+    } else {
+      said = await inWorld<Set | null>(c, setScript(target, to, lists));
+      if ((!said || "not" in said) && !/^e\d+$/.test(target)) {
+        for (const f of await this.farFrames(c)) {
+          const there = await within(FRAME_MS, this.inFrame<Set | null>(c, f, setScript(target, to, lists)));
+          if (there && !("not" in there)) {
+            said = there;
+            break;
+          }
+        }
+      }
+    }
+    if (!said) throw new RunCallError("missing", `nothing in the page is called "${target}"`);
+    if ("not" in said) throw new RunCallError("failed", `"${target}" is a <${said.not}>, not a <select>: click it, then click the option`);
+    if ("disabled" in said) throw new RunCallError("failed", `"${said.disabled}" can't be set now: the page has it disabled`);
+    if ("type" in said) throw new RunCallError("failed", `"${target}" is a ${said.type} field, and "${to}" isn't one: write it as ${WRITTEN[said.type as keyof typeof WRITTEN]}`);
+    if ("options" in said) throw new RunCallError("missing", `"${target}" has no option "${to}"; it has: ${said.options.join(" | ")}${said.more ? ` | and ${said.more} more` : ""}`);
+    return said;
+  }
+
+  /** Press a field, and write `text` over what is in it; a list, or a field
+   *  with a picker, is set to it. Never a password field: refused before it is
+   *  pressed. */
   fill(c: WebContents, target: string, text: string): Promise<void> {
     return this.inTurn(c, async () => {
       await this.clear(c);
       this.lent(c);
       const at = await this.find(c, target, false);
       if (at.pw) throw new RunCallError("password", "that's a password field");
+      if (at.set) return void (await this.set(c, target, text, false));
       await this.press(c, at.x, at.y, at.in);
       await this.notInPassword(c);
       await this.find(c, target, true);
@@ -464,7 +631,8 @@ export class PageApi {
     const until = Date.now() + ms;
     for (;;) {
       if (c.isDestroyed()) throw new RunCallError("closed");
-      if (await inWorld<boolean>(c, hasText(text)).catch(() => false)) return true;
+      if (await askWorld<boolean>(c, hasText(text))) return true;
+      if ((await this.placeWords(c).catch(() => [])).some((t) => t.includes(text))) return true;
       if (Date.now() >= until) return false;
       await sleep(Math.min(POLL_MS, Math.max(0, until - Date.now())));
     }
@@ -475,6 +643,10 @@ export class PageApi {
    *  capture fails, or never comes. */
   async shot(c: WebContents): Promise<{ jpeg: string; w: number; h: number }> {
     this.lent(c);
+    // A frame from another site, in a tab nobody is looking at, draws only
+    // while it is captured: the first picture or two are of what it showed
+    // before (12-28), and aren't the answer.
+    if ((await this.farFrames(c)).length) for (let i = 0; i < STALE_SHOTS; i++) await within(SHOT_MS, unsealed(c).capturePage(undefined, { stayHidden: true, stayAwake: true }));
     const img = await Promise.race([
       unsealed(c)
         .capturePage(undefined, { stayHidden: true, stayAwake: true })

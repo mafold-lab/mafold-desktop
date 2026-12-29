@@ -7,7 +7,8 @@
 //     so the gap between two songs doesn't stop the music;
 //   - the person gave this page the microphone or the camera: it may be a
 //     call, and a quiet call is still a call. Until it goes to another page;
-//   - an agent's run has it (browserRuns/).
+//   - an agent's run has it (browserRuns/);
+//   - its DevTools are open.
 // A site can't send notifications here (policy.ts), so none are missed.
 
 import type { WebContents } from "electron";
@@ -69,7 +70,7 @@ export class SiteRests {
   private due(tab: number, c: WebContents): void {
     const u = this.unseen.get(c);
     if (!u || c.isDestroyed()) return;
-    if (c.isCurrentlyAudible() || mayBeCall(c) || this.shell.browserRuns?.holds(c)) {
+    if (c.isCurrentlyAudible() || mayBeCall(c) || this.shell.browserRuns?.holds(c) || c.isDevToolsOpened()) {
       u.timer = setTimeout(() => this.due(tab, c), this.ms);
       return;
     }

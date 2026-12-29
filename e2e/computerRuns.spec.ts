@@ -62,7 +62,7 @@ interface Client {
   lines: Array<Record<string, unknown>>;
   send(o: unknown): void;
 }
-async function knock(): Promise<Client> {
+async function knock(agent = AGENT): Promise<Client> {
   await expect.poll(() => existsSync(keyFile())).toBe(true);
   const key = JSON.parse(readFileSync(keyFile(), "utf8")) as { socket: string; token: string };
   const s = connect(key.socket);
@@ -78,7 +78,7 @@ async function knock(): Promise<Client> {
   });
   s.on("error", () => {});
   const c: Client = { s, lines, send: (o) => s.write(`${JSON.stringify(o)}\n`) };
-  c.send({ op: "hello", v: 1, token: key.token, agent: AGENT });
+  c.send({ op: "hello", v: 1, token: key.token, agent });
   await expect.poll(() => lines[0]?.ev).toBe("hello");
   return c;
 }
@@ -307,6 +307,84 @@ test("an app that isn't running is launched, once", async () => {
   expect(did("launch_app")).toMatchObject([{ bundle_id: "org.example.Sketcher" }]);
 });
 
+const tray = () => l.app.evaluate(() => (globalThis as unknown as { __mafoldTest?: { trayLabels?: () => string[] } }).__mafoldTest?.trayLabels?.() ?? []);
+const trayPress = (label: string) => l.app.evaluate((_e, x) => (globalThis as unknown as { __mafoldTest?: { trayPress?: (s: string) => boolean } }).__mafoldTest?.trayPress?.(x) ?? false, label);
+const frames = () => did("set_window_frame").map((c) => [c.x, c.y, c.width, c.height]);
+const HOME = [10, 40, 400, 300];
+const AWAY = [1552, 40, 400, 300];
+
+test("the app is worked in on a hidden screen, and its window is back when the run ends", async () => {
+  await open();
+  mark("screens");
+  await listen();
+  const c = await knock();
+  start(c, `const app = await computer.open("Notepad"); await app.click("Save"); await app.click("Save"); await sleep(1200); return (await app.windows())[0].x;`);
+  await expect.poll(() => did("click").length, { timeout: 15_000 }).toBe(2);
+  // Nothing on the person's screen; the menu-bar item says it.
+  expect(bar()).toBeUndefined();
+  await expect.poll(tray).toEqual(expect.arrayContaining(["Claude Code in Notepad", "Take over", "Stop"]));
+  expect(await done(c)).toMatchObject({ ok: true, value: 1552 });
+  await expect.poll(() => did("agent_display").map((x) => x.action)).toEqual(["create", "remove"]);
+  expect(frames()).toEqual([AWAY, HOME]);
+  await expect.poll(tray).not.toContain("Stop");
+});
+
+test("Take over brings the window to the person, Hand back takes it away, and a stop in the middle puts it back", async () => {
+  await open();
+  mark("screens");
+  await listen();
+  const c = await knock();
+  start(c, `const app = await computer.open("Notepad"); for (let i = 0; i < 400; i++) { await app.click("Save"); await sleep(40); } return "all";`);
+  await expect.poll(() => did("click").length, { timeout: 15_000 }).toBeGreaterThan(1);
+  await expect.poll(() => trayPress("Take over")).toBe(true);
+  await expect.poll(barSays).toBe("You have Notepad. Claude Code is waiting");
+  await expect.poll(() => did("bring_to_front").length).toBe(1);
+  await new Promise((r) => setTimeout(r, 300));
+  expect(frames()).toEqual([AWAY, HOME]);
+  await press("hand");
+  await expect.poll(frames).toEqual([AWAY, HOME, AWAY]);
+  await expect.poll(bar).toBeUndefined();
+  await expect.poll(() => trayPress("Stop")).toBe(true);
+  expect(await done(c)).toMatchObject({ ok: false, error: "stopped" });
+  await expect.poll(frames).toEqual([AWAY, HOME, AWAY, HOME]);
+});
+
+test("an app the person is in stays theirs, one that won't move is worked in there, and a question comes to their screen", async () => {
+  await open();
+  mark("screens");
+  mark("in-notepad");
+  await listen();
+  const c = await knock();
+  start(c, `const app = await computer.open("Notepad"); await app.click("Save"); await sleep(1200); return "ok";`);
+  await expect.poll(barSays).toBe("Claude Code in Notepad");
+  expect(await done(c)).toMatchObject({ ok: true });
+  expect(did("agent_display")).toHaveLength(0);
+  expect(frames()).toEqual([]);
+  rmSync(join(driverHome(), "in-notepad"));
+  mark("full-screen");
+  const c2 = await knock();
+  start(
+    c2,
+    `const later = await computer.open("Notepad"); const late = await computer.screen("here").catch((e) => e.code); await later.click("Save");
+     await later.type("1111", { at: "Body" }); const sent = await later.click("Send").catch((e) => e.code); return { late, sent };`,
+  );
+  await expect.poll(asks, { timeout: 15_000 }).toContain("Send this?");
+  await answer("no");
+  expect(await done(c2)).toMatchObject({ ok: true, value: { late: "call", sent: "declined" } });
+  // Tried once, then let be.
+  expect(did("set_window_frame")).toHaveLength(1);
+});
+
+test("a monitor that isn't there is said, and here is here", async () => {
+  await open();
+  mark("screens");
+  await listen();
+  const c = await knock();
+  start(c, `const no = await computer.screen(3).catch((e) => e.message); await computer.screen("here"); const app = await computer.open("Notepad"); await app.click("Save"); return no;`);
+  expect(await done(c)).toMatchObject({ ok: true, value: expect.stringContaining("no monitor 3") });
+  expect(did("agent_display")).toHaveLength(0);
+});
+
 test("computer.ask hands the app over with its reason", async () => {
   await open();
   await listen();
@@ -315,6 +393,47 @@ test("computer.ask hands the app over with its reason", async () => {
   await expect.poll(barSays).toBe("Claude Code needs you: sign in");
   await press("hand");
   expect(await done(c)).toMatchObject({ ok: true, value: "back" });
+});
+
+test("three agents at once, a desktop each; an app is one agent's at a time", async () => {
+  await open("yes", { MAFOLD_DESKTOP_DESKTOPS: join(__dirname, "fake-desktops.cjs") });
+  await listen();
+  const desktops = () => l.app.evaluate(() => (globalThis as unknown as { __desktops: string[] }).__desktops);
+  const [a, b, c, d] = [await knock("opsdu:one"), await knock("opsdu:two"), await knock("opsdu:three"), await knock("opsdu:four")];
+  const loop = (app: string) => `const app = await computer.open(${JSON.stringify(app)}); console.log("in"); for (let i = 0; i < 900; i++) { await app.click("Save"); await sleep(40); }`;
+  const says = (x: Client) => x.lines.filter((y) => y.ev === "log").map((y) => y.text);
+  start(a, loop("Notepad"));
+  await expect.poll(() => says(a), { timeout: 15_000 }).toEqual(["in"]);
+  start(b, loop("Sketcher"));
+  await expect.poll(() => says(b), { timeout: 15_000 }).toEqual(["in"]);
+  start(c, `const app = await computer.open("Notepad"); return (await app.look()).window;`);
+  await expect.poll(() => says(c), { timeout: 15_000 }).toEqual(["(another agent is working in Notepad: waiting for it to end)"]);
+  start(d, `return 1`);
+  await expect.poll(() => d.lines.at(-1)).toMatchObject({ ev: "error", error: "busy" });
+  // Each app on its agent's own desktop, and then in the person's row.
+  expect(did("set_window_frame")).toMatchObject([{ window_id: 77, x: 1552, y: 170 }, { window_id: 79, x: 3064, y: 170 }]);
+  await expect.poll(desktops).toEqual(expect.arrayContaining(["open [1] Used by Mafold", "open [2] Used by Mafold", "shut 1", "shut 2"]));
+  expect(did("agent_display")).toHaveLength(0);
+  expect((await tray()).filter((x) => x.includes(" in "))).toEqual(["Claude Code in Notepad", "Claude Code in Sketcher"]);
+  expect(bar()).toBeUndefined();
+  // Both at work at the same time.
+  const clicks = (id: number) => did("click").filter((x) => x.pid === id || x.window_id === id).length;
+  const [n, s] = [clicks(77), clicks(79)];
+  await expect.poll(() => clicks(77) > n && clicks(79) > s).toBe(true);
+  // Their hands on one: that one waits where it is, the other goes on.
+  await hand("press", 4545);
+  await expect.poll(barSays).toBe("You have Sketcher. Claude Code is waiting");
+  await expect.poll(() => did("bring_to_front")).toMatchObject([{ pid: 4545, window_id: 79 }]);
+  expect(did("set_window_frame")).toHaveLength(2);
+  const on = clicks(77);
+  await expect.poll(() => clicks(77)).toBeGreaterThan(on + 2);
+  await press("stop");
+  expect(await done(b)).toMatchObject({ ok: false, error: "stopped" });
+  expect(a.lines.some((x) => x.ev === "done")).toBe(false);
+  // The first ends: its app goes back, and to the one that waited.
+  a.send({ op: "stop", run: a.lines.find((x) => x.ev === "run")!.run });
+  expect(await done(c)).toMatchObject({ ok: true, value: 77 });
+  await expect.poll(() => did("set_window_frame").at(-1)).toMatchObject({ window_id: 77, x: 10, y: 40 });
 });
 
 test("never the passwords; a terminal only looked at; no key where a password could take it", async () => {

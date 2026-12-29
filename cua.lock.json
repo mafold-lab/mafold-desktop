@@ -1,9 +1,9 @@
 {
-  "repo": "trycua/cua",
-  "tag": "cua-driver-rs-v0.85.0",
-  "version": "0.85.0",
+  "repo": "mafold-lab/mafold-desktop",
+  "tag": "cua-driver-v0.85.0-mafold.1",
+  "version": "0.85.0-mafold.1",
   "sha256": {
-    "darwin-arm64": "88d4c8f6171045948f8a67896ba61e52db949a586f45d9952456d53639704d9b",
-    "darwin-x86_64": "995b04cb00c815bcf3b117065d49263c107fb0cef78aca9344df31aa250022ac"
+    "darwin-arm64": "f4bddc223ffeaf0e741a4a9969f77594ad0c0950e4e95bec8c66f0eb6cf76203",
+    "darwin-x86_64": "4b1958ed5e18aba970a0681d0ea9c63022cabad0bb13b06b673e7edb97490528"
   }
 }

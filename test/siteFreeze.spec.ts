@@ -90,6 +90,8 @@ interface Opts {
   attached?: boolean;
   /** attach() throws, as when another client holds the tab. */
   refuse?: boolean;
+  /** Its DevTools are open. */
+  inspected?: boolean;
   /** Its renderer's process. */
   pid?: number;
   /** `Debugger.resume` fails: no script had run since the pause was asked. */
@@ -127,6 +129,7 @@ function site(id: number, o: Opts = {}) {
       c.destroyed = true;
       for (const fn of gone) fn();
     },
+    isDevToolsOpened: () => o.inspected ?? false,
     mainFrame: top,
     isolated: vi.fn(async (_world: number, scripts: Array<{ code: string }>, gesture: boolean) => {
       did.push(`top ${script(scripts[0].code)}${gesture ? " gesture" : ""}`);
@@ -236,6 +239,16 @@ describe("a site tab going still, and back", () => {
     expect(c.did).toEqual(["mute", "top pause", "sub pause"]);
     expect(await f.set(7, false)).toBe(true);
     expect(c.did.slice(3)).toEqual(["top resume gesture", "sub resume gesture", "unmute"]);
+  });
+
+  it("DevTools open on it: paused and muted, its scripts run on", async () => {
+    const c = site(7, { inspected: true });
+    const freezes = new SiteFreezes(shell);
+    expect(await freezes.set(7, true)).toBe(true);
+    expect(c.isAudioMuted()).toBe(true);
+    expect(c.debugger.sendCommand).not.toHaveBeenCalled();
+    expect(await freezes.set(7, false)).toBe(true);
+    expect(c.isAudioMuted()).toBe(false);
   });
 
   it("a debugger already on the tab is used and left on", async () => {

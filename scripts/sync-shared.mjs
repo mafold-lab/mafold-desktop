@@ -15,6 +15,8 @@ const SHARED = [
   ["../client-shared/desktopHost.ts", "src/shared/desktopHost.generated.ts"],
   // What a tab's mafold.com pages are lent: the sites' preload (src/preload/site.ts).
   ["../client-shared/browserSignIn.ts", "src/shared/browserSignIn.generated.ts"],
+  // `mafold://` addresses: what an agent's tab may open (src/main/browserRuns/place.ts).
+  ["../client-shared/mafoldUrl.ts", "src/shared/mafoldUrl.generated.ts"],
   // How a number reads — the tray's unread count, like every other surface.
   ["../client-shared/units.ts", "src/shared/units.generated.ts"],
   // The colour the app stands on — the window's background and the offline

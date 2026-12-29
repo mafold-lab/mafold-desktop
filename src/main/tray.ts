@@ -13,6 +13,7 @@ import { taskbarBadge } from "./windowCorners";
 
 let tray: Tray | null = null;
 let lastLabels: string[] = [];
+let lastMenu: Menu | null = null;
 // What was last handed to the system, so a refresh only touches what changed:
 // every setter here makes AppKit / the taskbar redraw, unchanged or not.
 const drawn = { menu: "", title: "", tooltip: "", badge: "" };
@@ -43,7 +44,10 @@ export function refreshTray(shell: Shell, os: "macos" | "windows" | "linux"): vo
   const { total, top } = shell.unread;
   const t = (k: string, v?: Record<string, string | number>) => shell.strings.t(k, v);
 
-  const menuKey = JSON.stringify([top, shell.updateReady, shell.strings.language]);
+  // Agents at work on desktops of their own (computerRuns/): said here, as
+  // nothing of it is on the person's.
+  const runs = shell.computerRuns?.tray() ?? [];
+  const menuKey = JSON.stringify([runs.map((r) => r.says), top, shell.updateReady, shell.strings.language]);
   if (tray && menuKey !== drawn.menu) {
     drawn.menu = menuKey;
     const rows: MenuItemConstructorOptions[] = top.length
@@ -57,6 +61,7 @@ export function refreshTray(shell: Shell, os: "macos" | "windows" | "linux"): vo
         }))
       : [{ label: t("desktop.tray.noUnread"), enabled: false }];
     const menu: MenuItemConstructorOptions[] = [
+      ...runs.flatMap((run) => [{ label: run.says, enabled: false }, { label: run.take, click: () => run.press("take") }, { label: run.stop, click: () => run.press("stop") }, { type: "separator" as const }]),
       ...rows,
       { type: "separator" },
       { label: t("desktop.tray.open"), click: () => shell.showWindow() },
@@ -65,12 +70,13 @@ export function refreshTray(shell: Shell, os: "macos" | "windows" | "linux"): vo
       { label: t("desktop.tray.quit"), click: () => app.quit() },
     ];
     lastLabels = menu.filter((m) => m.type !== "separator").map((m) => String(m.label ?? ""));
-    tray.setContextMenu(Menu.buildFromTemplate(menu));
+    tray.setContextMenu((lastMenu = Menu.buildFromTemplate(menu)));
   }
   if (tray) {
     const tooltip = total > 0 ? `Mafold — ${t("desktop.tray.unread", { count: fmtGrouped(total) })}` : "Mafold";
     if (tooltip !== drawn.tooltip) tray.setToolTip((drawn.tooltip = tooltip));
-    const title = total > 0 ? (total > 99 ? "99+" : String(total)) : "";
+    const count = total > 0 ? (total > 99 ? "99+" : String(total)) : "";
+    const title = [...runs.map((r) => r.title), count].filter(Boolean).join("  ");
     if (os === "macos" && title !== drawn.title) tray.setTitle((drawn.title = title));
   }
 
@@ -102,3 +108,10 @@ export function refreshTray(shell: Shell, os: "macos" | "windows" | "linux"): vo
 
 /** The tray menu's labels as last built, for tests. */
 export const trayLabels = (): string[] => [...lastLabels];
+
+/** A press on one of them, for tests. */
+export function trayPress(label: string): boolean {
+  const item = lastMenu?.items.find((i) => i.label === label && i.enabled);
+  item?.click();
+  return !!item;
+}

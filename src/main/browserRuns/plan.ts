@@ -180,6 +180,7 @@ export type RunCall =
   | { op: "look"; tab: number }
   | { op: "click"; tab: number; target: string }
   | { op: "fill"; tab: number; target: string; text: string }
+  | { op: "select"; tab: number; target: string; option: string }
   | { op: "upload"; tab: number; target: string; files: string[] }
   | { op: "type"; tab: number; text: string }
   | { op: "key"; tab: number; key: SiteAgentKey }
@@ -218,6 +219,8 @@ const url = (v: unknown): string | null => {
   if (typeof v !== "string" || v.length > MAX_URL) return null;
   try {
     const u = new URL(v);
+    // One of ours goes as it was written: place.ts reads it.
+    if (u.protocol === "mafold:") return v.trim();
     return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : null;
   } catch {
     return null;
@@ -279,6 +282,11 @@ export function readRunCall(json: unknown): RunCall | null {
       const text = typeof o.text === "string" && o.text.length <= MAX_TEXT ? o.text : null;
       return target && text !== null ? { op: "fill", tab, target, text } : null;
     }
+    case "select": {
+      const target = words(o.target, MAX_TARGET);
+      const option = words(o.option, MAX_TARGET);
+      return target && option ? { op: "select", tab, target, option } : null;
+    }
     case "upload": {
       const target = words(o.target, MAX_TARGET);
       const files = Array.isArray(o.files) && o.files.length > 0 && o.files.length <= MAX_FILES && o.files.every((f) => words(f, 4096) !== null) ? (o.files as string[]) : null;
@@ -312,12 +320,13 @@ export function readRunCall(json: unknown): RunCall | null {
 
 /** How each call is written: what a program hears for one that isn't. */
 const USAGE: Partial<Record<string, string>> = {
-  open: 'browser.open(url, {stack: "name"}) takes a whole address, https:// or http://',
+  open: 'browser.open(url, {stack: "name"}) takes a whole address, https://, http:// or mafold://',
   resume: "browser.resume(id) takes the id of a tab you left open, from browser.row()",
   row: "browser.close(tabs) takes tabs from browser.row(), or their ids",
-  goto: "tab.goto(url) takes a whole address, https:// or http://",
+  goto: "tab.goto(url) takes a whole address, https://, http:// or mafold://",
   click: `tab.click(target) takes a ref from tab.look() ("e12") or the words on the thing, ${MAX_TARGET} characters at most`,
   fill: `tab.fill(target, text) takes a ref from tab.look() or the field's words, and ${MAX_TEXT} characters at most`,
+  select: `tab.select(target, option) takes a ref from tab.look() or the list's words, and the option's words or value, ${MAX_TARGET} characters at most`,
   upload: 'tab.upload(target, file) takes a ref from tab.look() or the words on the thing, and the name of a file the run was given ("a.zip"), or a list of them',
   type: `tab.type(text) takes 1 to ${MAX_TEXT} characters`,
   key: `tab.key(name) takes one of ${SITE_AGENT_KEYS.join(", ")}`,
@@ -339,7 +348,7 @@ export function callHelp(json: unknown): string {
 
 /** What a program has (`PRELUDE`). */
 export const BROWSER_NAMES = ["open", "resume", "tabs", "row", "close", "ask"] as const;
-export const TAB_NAMES = ["id", "goto", "look", "click", "fill", "upload", "type", "key", "scroll", "wait", "read", "shot", "cdp", "close"] as const;
+export const TAB_NAMES = ["id", "goto", "look", "click", "fill", "select", "upload", "type", "key", "scroll", "wait", "read", "shot", "cdp", "close"] as const;
 
 /** What a program threw, with what there is when it called something there
  *  isn't (ops 12-22: `tab.evaluate`, then `Object.keys(tab)` to find out). */
@@ -471,7 +480,7 @@ export const PRELUDE_BASE = `  const bridge = window.mafoldRun;
   const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));`;
 
 /** What a program has, in its own page: `browser` (`open`, `resume`, `tabs`,
- *  `row`, `close`, `ask`), a tab for each it opened or took back (`goto`, `look`, `click`, `fill`, `upload`, `type`,
+ *  `row`, `close`, `ask`), a tab for each it opened or took back (`goto`, `look`, `click`, `fill`, `select`, `upload`, `type`,
  *  `key`, `scroll`, `wait`, `read`, `shot`, `cdp`, `close`), `console` and `sleep`.
  *  Every call goes out through the preload's `mafoldRun` as JSON, and a call
  *  the shell refused throws an Error with its `code` (`CallError`). */
@@ -487,6 +496,7 @@ ${PRELUDE_BASE}
       look: () => on("look"),
       click: (target) => on("click", { target: String(target) }),
       fill: (target, value) => on("fill", { target: String(target), text: String(value) }),
+      select: (target, option) => on("select", { target: String(target), option: String(option) }),
       upload: (target, files) => on("upload", { target: String(target), files: (Array.isArray(files) ? files : [files]).map(String) }),
       type: (value) => on("type", { text: String(value) }),
       key: (name) => on("key", { key: String(name) }),

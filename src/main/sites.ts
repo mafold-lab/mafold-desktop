@@ -8,7 +8,7 @@ import { app, dialog, session as electronSession, webContents as electronWebCont
 import { join } from "node:path";
 
 import { log, redact } from "./log";
-import { appLinkScheme, decideSiteNavigation, originOf, siteAsks, sitePermission, siteQuestion, siteShortcut, siteUserAgent } from "./policy";
+import { appLinkScheme, decideSiteNavigation, NAMED_TO, originOf, shellUserAgent, siteAsks, sitePermission, siteQuestion, siteShortcut, siteUserAgent } from "./policy";
 import { guardDownloads, guardPasskeyPicker } from "./security";
 import type { Shell } from "./shell";
 import { gaveMedia } from "./siteCalls";
@@ -173,7 +173,9 @@ function guardSite(contents: WebContents, shell: Shell): void {
     const key = siteShortcut(input, process.platform === "darwin");
     if (!key) return;
     e.preventDefault();
-    if (key === "close-tab" || key === "focus-address" || key === "new-incognito") shell.siteCommand(contents, key);
+    if (key === "devtools") {
+      if (!input.isAutoRepeat) toggleDevTools(contents);
+    } else if (key === "close-tab" || key === "focus-address" || key === "new-incognito") shell.siteCommand(contents, key);
     else if (key === "back" && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
     else if (key === "forward" && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
   });
@@ -184,7 +186,53 @@ function guardSite(contents: WebContents, shell: Shell): void {
     recordVisits(contents, shell.history, at.profile ?? DEFAULT_PROFILE, () => !!shell.browserRuns?.holds(contents));
   }
 
-  attachContextMenu(contents, shell);
+  guardDevTools(contents, shell);
+  attachContextMenu(contents, shell, (x, y) => inspect(contents, x, y));
+}
+
+/** DevTools on a site, in a window of its own (ops 12-27). The person's alone:
+ *  from the site's menu and its key, both the shell's. The tag's own way in
+ *  stays sealed, so neither the page nor a card in it can open them. */
+function openDevTools(contents: WebContents): void {
+  unsealed(contents).openDevTools({ mode: "detach", activate: true });
+}
+
+function toggleDevTools(contents: WebContents): void {
+  if (contents.isDevToolsOpened()) contents.closeDevTools();
+  else openDevTools(contents);
+}
+
+/** …at what is under the pointer. */
+function inspect(contents: WebContents, x: number, y: number): void {
+  openDevTools(contents);
+  unsealed(contents).inspectElement(x, y);
+}
+
+/** `siteShortcut`'s "devtools", in the page of the DevTools: their own
+ *  `closeWindow`, the one their front end has. */
+const closeOnKey = (mac: boolean) => `addEventListener("keydown", (e) => {
+  const mine = ${mac}
+    ? e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyI"
+    : (e.key === "F12" && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) || (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "KeyI");
+  if (!mine || e.repeat) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  InspectorFrontendHost.closeWindow();
+}, true); undefined`;
+
+function guardDevTools(contents: WebContents, shell: Shell): void {
+  // The key that opened them closes them, pressed in their window too. Electron
+  // gives their page no `before-input-event`, so the page itself listens.
+  contents.on("devtools-opened", () => {
+    contents.devToolsWebContents?.executeJavaScript(closeOnKey(process.platform === "darwin")).catch((err: unknown) => log("DevTools key not set:", String(err)));
+  });
+  // A link pressed in them, or a request's "Open in new tab": where a link of
+  // the site itself would go.
+  contents.on("devtools-open-url", (_e, url) => {
+    if (!/^https?:/i.test(url)) return log("refused DevTools link:", redact(url));
+    if (shell.isSubscribed("open-link")) shell.openTab(url, contents);
+    else shell.openExternal(url, "devtools");
+  });
 }
 
 /** ⌘W pressed in one of our own pages — or in a frame of it, whose keys the
@@ -202,6 +250,10 @@ function guardSiteSession(shell: Shell, partition: string, saved: SiteGrants): S
   const ses = electronSession.fromPartition(partition);
   sessionGrants.set(ses, saved);
   ses.setUserAgent(siteUserAgent(ses.getUserAgent()));
+  // A session has one such listener: whatever else is to change a header of a
+  // site's request goes in here.
+  const named = shellUserAgent(ses.getUserAgent(), shell.version);
+  ses.webRequest.onBeforeSendHeaders({ urls: NAMED_TO }, ({ requestHeaders }, callback) => callback({ requestHeaders: { ...requestHeaders, "User-Agent": named } }));
 
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const d = details as { requestingUrl?: string; mediaTypes?: string[]; externalURL?: string };

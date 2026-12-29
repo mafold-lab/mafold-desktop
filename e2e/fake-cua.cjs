@@ -18,6 +18,11 @@ let snap = 0;
 
 const ok = (data, content = [{ type: "text", text: "ok" }]) => ({ ok: true, result: { content, structuredContent: data } });
 const no = (text, data) => ({ ok: true, result: { content: [{ type: "text", text }], isError: true, structuredContent: data } });
+// The hidden screen (`agent_display`), where a test put the file "screens";
+// without it, as on a macOS that has none to give.
+const screens = () => existsSync(join(home, "screens"));
+const frames = new Map();
+const framed = (w) => ({ ...w, bounds: frames.get(w.window_id) ?? w.bounds });
 const WINDOW = { app_name: "Notepad", bounds: { x: 10, y: 40, width: 400, height: 300 }, is_on_screen: true, pid: 4242, title: "Untitled", window_id: 77, z_index: 3 };
 
 function answer(name, a) {
@@ -28,7 +33,7 @@ function answer(name, a) {
     case "list_apps":
       return ok({
         apps: [
-          { name: "Notepad", bundle_id: "org.example.Notepad", running: true, pid: 4242 },
+          { name: "Notepad", bundle_id: "org.example.Notepad", running: true, pid: 4242, active: existsSync(join(home, "in-notepad")) },
           { name: "Terminal", bundle_id: "com.apple.Terminal", running: true, pid: 4343 },
           { name: "1Password", bundle_id: "com.1password.1password", running: true, pid: 4444 },
           { name: "Sketcher", bundle_id: "org.example.Sketcher", running: opened, pid: opened ? 4545 : 0 },
@@ -42,7 +47,7 @@ function answer(name, a) {
       }
       return ok({ pid: a.bundle_id === "com.apple.Terminal" ? 4343 : 4242, bundle_id: a.bundle_id, windows: [WINDOW] });
     case "list_windows":
-      return ok({ windows: [{ ...WINDOW, pid: a.pid }, { ...WINDOW, window_id: 78, bounds: { x: 0, y: 0, width: 1, height: 1 } }] });
+      return ok({ windows: [framed({ ...WINDOW, pid: a.pid, window_id: a.pid === 4545 ? 79 : 77 }), { ...WINDOW, window_id: 78, bounds: { x: 0, y: 0, width: 1, height: 1 } }] });
     case "get_window_state": {
       const data = { window_id: 77, pid: a.pid };
       const content = [{ type: "text", text: "ok" }];
@@ -70,6 +75,15 @@ function answer(name, a) {
       }
       return ok(data, content);
     }
+    case "agent_display":
+      if (!screens()) return { ok: false, error: `Unknown tool: ${name}`, exit_code: 64 };
+      return ok(a.action === "create" ? { display_id: 9, x: 1512, y: 0, width: a.width, height: a.height } : { display_id: 9 });
+    case "set_window_frame":
+      if (existsSync(join(home, "full-screen"))) return no("set_window_frame: the window can't be moved", {});
+      frames.set(a.window_id, { x: a.x, y: a.y, width: a.width, height: a.height });
+      return ok({ effect: "confirmed" });
+    case "bring_to_front":
+      return ok({ activated: true });
     case "type_text":
       typed += a.text;
       return ok({ effect: "confirmed" });
@@ -95,7 +109,7 @@ createServer((s) => {
     const nl = buf.indexOf("\n");
     if (nl < 0) return;
     const req = JSON.parse(buf.slice(0, nl));
-    appendFileSync(calls, `${JSON.stringify({ name: req.name, ...req.args })}\n`);
+    appendFileSync(calls, `${JSON.stringify({ ...req.args, name: req.name })}\n`);
     s.write(`${JSON.stringify(answer(req.name, req.args))}\n`);
   });
 }).listen(socket);

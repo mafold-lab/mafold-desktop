@@ -6,7 +6,7 @@
 // real browsers' files read this way was checked on a real Mac by hand.
 
 import { createCipheriv, createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/main/log", () => ({ log: () => {} }));
 
-import { chromeBase, chromeHosts, listChromeProfiles, readChromeCookies } from "../src/main/browserProfiles/chrome";
+import { chromeBase, chromeHosts, listChromeProfiles, readChromeCookies, scanChromeProfiles, whyUnread } from "../src/main/browserProfiles/chrome";
 import {
   chromeExpiry,
   chromeKey,
@@ -316,6 +316,33 @@ describe("Chrome's profiles", () => {
 
   it("has none without Chrome", () => {
     expect(listChromeProfiles(home)).toEqual([]);
+    expect(scanChromeProfiles(home)).toEqual({ profiles: [], none: "absent" });
+  });
+
+  it("says Chrome is here but unused when no profile has cookies", () => {
+    mkdirSync(join(chromeBase(home), "Default"), { recursive: true });
+    chromeDb(join(chromeBase(home), "Guest Profile", "Cookies"), []);
+    expect(scanChromeProfiles(home)).toEqual({ profiles: [], none: "unused" });
+  });
+
+  it("never calls a folder it couldn't read an absent Chrome", () => {
+    // A link to itself: reading it fails for everyone, root included (ELOOP).
+    mkdirSync(join(chromeBase(home), ".."), { recursive: true });
+    symlinkSync(chromeBase(home), chromeBase(home));
+    expect(scanChromeProfiles(home)).toMatchObject({ profiles: [], none: "failed", error: expect.stringContaining("ELOOP") });
+  });
+
+  it("lists the profiles it can read beside one it can't", () => {
+    const base = chromeBase(home);
+    chromeDb(join(base, "Default", "Cookies"), []);
+    symlinkSync(join(base, "Profile 1"), join(base, "Profile 1"));
+    expect(scanChromeProfiles(home).profiles.map((p) => p.dir)).toEqual(["Default"]);
+    expect(scanChromeProfiles(home).none).toBeUndefined();
+  });
+
+  it("names Full Disk Access only for macOS's own no", () => {
+    expect(whyUnread(Object.assign(new Error("no"), { code: "EPERM" }))).toBe("full-disk-access");
+    expect(whyUnread(Object.assign(new Error("no"), { code: "EACCES" }))).toBe("failed");
   });
 
   it("reads hosts without the key, and cookies with it, from a copy", async () => {

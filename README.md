@@ -19,6 +19,7 @@ cannot do, and hands it to the page through one object, `window.mafoldHost`:
 | `resume` | `on("resume")` — the machine woke up / the screen unlocked |
 | `daemon` | `daemon.status / enable / disable`, `on("daemon")` — run bots on this computer: the shell installs mafold-cli to `~/.mafold`, signs it in (a device code the page approves), gets it the connections key and starts its supervisor. Never touches a supervisor registered to another binary (`foreign`) |
 | `window-controls` | macOS only. `setWindowControls()`, `windowControl()`, `on("window")` — the window has no title bar; the page draws the close / minimise / zoom lights where mafold-mac drew them (a 58×44 pill at the head of the chat list, mafold-web `WindowLights.tsx`) and the system's own hide while it does. A page that doesn't draw them gets the system's in that same slot (`src/main/chrome.ts`) |
+| `wechat-stickers` | macOS and Windows. `wechat.stickers / thumbs / read` — the stickers WeChat keeps on this computer, for Settings ▸ Stickers ▸ Import from WeChat (mafold-web `WeChatImport.tsx`). The shell asks in a window of its own first, once per launch; the page gets made-up ids and pictures, never a path, the account or the key. Read only; WeChat's memory and chats are never touched (`src/main/wechat/`) |
 | `site-tabs` | `on("open-link")`, `clearSiteData()`, the `<webview>` tag — a link opens as a tab on the app page: while the page listens, links come to it instead of the system browser; ⌘/Ctrl-click and shift-click always go there |
 | `update` | `on("update")`, `update.state / install / check` — the shell's own new version: checking, downloading (percent), ready (stays ready until the restart), error; restart into a ready one; check now (at most once a minute). The state comes again whenever the page starts listening (`src/main/updateState.ts`). A page that listens offers the restart itself: while the window is in front (shown, not minimised, focused) the shell posts no notification, and the tray's / menu's "Restart to Update" reach it as an `ask` (it knows what a restart would cut off); a page that listens to nothing (or no longer — its `off` tells the shell), is on its way out to another document, or stopped answering gets the restart at once. The restart comes back where the person was: the new version opens on the conversation (the garden, the moments) the window showed — the hash the web app writes, never the query, if it is under ten minutes old — in the window's place; and its first run says which version it came from (`updatedFrom`) (`src/main/relaunch.ts`) |
 
@@ -125,6 +126,13 @@ runners:
 The driver agents' computer runs work through (Cua Driver, MIT) is pinned in
 `cua.lock.json` and fetched by `scripts/fetch-cua.mjs` (macOS). A local build
 without it has no computer runs, and nothing else changes.
+
+It is our own build: upstream's release plus the patches in `cua/`, made in the
+public repo by `.github/workflows/cua-driver.yml` when a `cua-driver-v*` tag is
+pushed there. A new patch: `git diff` against the release named in that file,
+into `cua/`, a `cua-build/<name>` branch to build and check it, then the tag, then
+its two sha256 into `cua.lock.json`. It ships with the next `desktop@`, not with
+a `desktop.js@`.
 
 The bundled mafold-cli is pinned in `cli.lock.json` (version + sha256 per
 target) and fetched by `scripts/fetch-cli.mjs`; the build refuses a cli that

@@ -55,13 +55,14 @@ async function open(confirm: "yes" | "no" = "yes"): Promise<void> {
 
 const listen = () =>
   l.page.evaluate(() => {
-    const host = (window as unknown as { mafoldHost: { on(n: string, cb: (e: Record<string, unknown>) => void): () => void; browserRuns: { tab(ask: string, tab: number | null): void } } }).mafoldHost;
+    const host = (window as unknown as { mafoldHost: { on(n: string, cb: (e: Record<string, unknown>) => void): () => void; browserRuns: { tab(ask: string, tab: number | null): void; place(ask: string, who: unknown): void } } }).mafoldHost;
     const w = window as unknown as { __runs: PageRuns; __tabs: Map<number, HTMLElement> };
     const tabs = (w.__tabs = new Map());
     const runs: PageRuns = (w.__runs = { heard: [], hide: "opacity:0;pointer-events:none", answer: "made", old: 0, off: () => {} });
     runs.off = host.on("browser-runs", (e) => {
       runs.heard.push(e);
       if (e.kind === "close") tabs.get(e.tab as number)?.remove();
+      if (e.kind === "place" && runs.answer !== "none") host.browserRuns.place(e.ask as string, { userId: "u1", username: "ops", token: "t".repeat(32) });
       if (e.kind !== "open" || runs.answer === "none") return;
       const v = document.createElement("webview") as HTMLElement & { getWebContentsId(): number };
       v.setAttribute("partition", e.profile === "default" ? "persist:mafold-sites" : `persist:mafold-profile-${e.profile as string}`);
@@ -194,6 +195,99 @@ test("a tab opened for a tab stack says its name to the page", async () => {
   expect(d, JSON.stringify(d)).toMatchObject({ ok: true, value: 2 });
   const opens = (await heard()).filter((e) => e.kind === "open");
   expect(opens.map((e) => e.stack)).toEqual(["Tokyo flights", undefined]);
+});
+
+// ops 12-27 「我希望mafold browser use可以用这些mafold://」: a file or an app opens
+// in a tab of the run's, on our page for it, signed in as the person — that page
+// alone: with the person's sign-in lent to every tab, Mafold itself stays shut.
+test("a program opens a mafold:// file or app and works in it, and nothing else of Mafold", async () => {
+  await open();
+  await l.page.evaluate(() => {
+    const host = (window as unknown as { mafoldHost: { setSiteSignIn(s: unknown): void } }).mafoldHost;
+    const me = { token: "l".repeat(32), username: "ops", userId: "u1" };
+    host.setSiteSignIn({ lend: { session: { userId: me.userId, username: me.username, token: me.token }, accounts: [me] }, skipProfiles: [] });
+  });
+  const c = await knock();
+  const id = "11111111-2222-4333-8444-555555555555";
+  const file = `mafold://file/${id}/${id}/2`;
+  const run = await start(
+    c,
+    `const no = async (f) => { try { await f(); return "went"; } catch (e) { return e.code + ": " + e.message; } };
+     const tab = await browser.open(${JSON.stringify(`${file}#page=3`)});
+     // Open is drawn: what its frame shows late is there, with no wait.
+     const saw = await tab.look();
+     await tab.click("Press here");
+     const pressed = (await tab.read()).text.includes("Place pressed");
+     await tab.click("The app");
+     let tabs = [];
+     for (let i = 0; i < 50 && tabs.length < 2; i++) { await sleep(100); tabs = await browser.tabs(); }
+     await tabs[1].wait("Opened as ops", { timeout: 5000 });
+     // An app, or an HTML file, is a frame there: its words are the page's.
+     const framed = await tabs[1].wait("Said in the frame", { timeout: 5000 });
+     const app = await tabs[1].read();
+     const appLook = (await tabs[1].look()).text;
+     const went = await tab.goto("mafold://space/@ops/docs/my%20notes.md");
+     const link = await tab.goto(${JSON.stringify(`${origins.web}/open/${file.slice(9)}`)});
+     const gone = await no(() => browser.open(${JSON.stringify(file.replace(/2$/, "9"))}));
+     const left = (await browser.tabs()).length;
+     const chat = await no(() => tab.goto("mafold://app#${id}"));
+     const channel = await no(() => browser.open("mafold://channel/${id}/${id}"));
+     const settings = await no(() => browser.open("mafold://settings"));
+     const inside = await no(() => tab.goto(${JSON.stringify(`${origins.web}/app#open/place/${id}`)}));
+     const odd = await no(() => browser.open("mafold://teapot/1"));
+     await tab.goto(${JSON.stringify(`${origins.web}/agent-near`)});
+     const mafold = await no(() => tab.click("Near field"));
+     return { saw: { url: saw.url, title: saw.title, text: saw.text }, pressed, framed, appLook, inside, app: { url: app.url, text: app.text }, went, link, gone, left, chat, channel, settings, odd, mafold };`,
+  );
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  const v = d.value as Record<string, unknown> & { saw: { text: string }; app: { text: string } };
+  expect(v.saw).toMatchObject({ url: file, title: "2" });
+  // Handed to that page, not left where the site's other tabs would find it:
+  // what is there is what every tab was lent.
+  expect(v.saw.text).toContain("Opened as ops");
+  expect(v.saw.text).toContain("Said in the frame");
+  expect(v.saw.text).toContain('kept ["mafold.session.v1"]');
+  expect(v).toMatchObject({ pressed: true, left: 2, app: { url: "mafold://app/mafold/flow" }, went: { url: "mafold://space/@ops/docs/my%20notes.md", title: "my notes.md" }, link: { url: file } });
+  expect(v.app.text).toContain("Opened as ops");
+  expect(v.app.text).toContain("Said in the frame");
+  expect(v.appLook).toContain("Said in the frame");
+  expect(v.framed).toBe(true);
+  expect(v.inside).toMatch(/^refused: an agent's tab opens a Mafold file or app/);
+  expect(v.gone).toBe("missing: not there, or not shared with the person");
+  expect(v.chat).toMatch(/^refused: a chat doesn't open/);
+  expect(v.channel).toMatch(/^refused: a chat doesn't open/);
+  expect(v.settings).toMatch(/^refused: an agent's tab opens a Mafold file or app/);
+  expect(v.odd).toMatch(/^refused: mafold:\/\/teapot\/1 isn't an address/);
+  expect(v.mafold).toMatch(/^mafold: /);
+  expect((await heard()).filter((e) => e.kind === "place").map((e) => e.place)).toEqual([file, "mafold://app/mafold/flow", "mafold://space/@ops/docs/my%20notes.md", file, file.replace(/2$/, "9")]);
+});
+
+test("a mafold:// address is refused where nobody answers for it, and a site can't open one as the person", async () => {
+  await open();
+  await l.page.evaluate(() => ((window as unknown as { __runs: PageRuns }).__runs.answer = "none"));
+  const c = await knock();
+  const d = await done(c, await start(c, `try { await browser.open("mafold://app/mafold/flow"); } catch (e) { return e.code + ": " + e.message; }`));
+  expect(d.value).toMatch(/^refused: the app's page doesn't open mafold:\/\/ addresses/);
+  // The person's own tab, or a card's, on the same page: nobody.
+  const said = await l.page.evaluate(
+    (url) =>
+      new Promise<string>((done) => {
+        const v = document.createElement("webview") as HTMLElement & { getTitle(): string };
+        v.setAttribute("partition", "persist:mafold-sites");
+        v.setAttribute("src", url);
+        v.addEventListener("dom-ready", () => done("up"), { once: true });
+        v.id = "own";
+        document.body.append(v);
+      }),
+    `${origins.web}/open/app/mafold/flow`,
+  );
+  expect(said).toBe("up");
+  const text = await l.app.evaluate(async ({ webContents }) => {
+    const v = webContents.getAllWebContents().find((w) => w.getType() === "webview" && w.getURL().includes("/open/"))!;
+    return (await v.mainFrame.executeJavaScript("document.body.innerText")) as string;
+  });
+  expect(text).toContain("Opened as nobody");
 });
 
 // ops 12-22 「不管什么tabs agent都能关」: the program hears every tab open, the
@@ -652,6 +746,107 @@ test("a program uploads the files its run was given, and no other: whichever inp
     expect.stringContaining("refused: "),
   ]);
   expect(await l.app.evaluate(() => (globalThis as unknown as { __switch: unknown[] }).__switch)).toEqual([[true, false], [true, true]]);
+});
+
+// ops 12-28 「browser use如果操作的是那种selectbox 即使desk在后台 依旧会冒出来」: a
+// list's options, a calendar and a palette are windows of their own, over
+// whatever the person is doing.
+test("no press or key of a run opens a list, a calendar or a palette; it sets them instead, and the person's own press opens them", async () => {
+  await open();
+  await l.app.evaluate(({ Menu }) => {
+    const g = globalThis as unknown as { __menus: number };
+    g.__menus = 0;
+    Menu.prototype.popup = () => void (g.__menus += 1);
+  });
+  const menus = () => l.app.evaluate(() => (globalThis as unknown as { __menus: number }).__menus);
+  const c = await knock();
+  const run = await start(
+    c,
+    `const tab = await browser.open(${JSON.stringify(`${origins.api}/agent-lists`)});
+     const why = async (f) => { try { await f(); return "done"; } catch (e) { return e.code + ": " + e.message; } };
+     let items = [];
+     for (let i = 0; i < 50 && !items.some((x) => x.name.startsWith("Far list")); i++) { await sleep(100); items = (await tab.look()).items; }
+     const of = (name) => items.find((i) => i.name.startsWith(name));
+     const size = items.find((i) => i.role === "select");
+     await tab.click(size.ref);
+     await sleep(200);
+     await tab.key("Space");
+     await tab.key("Enter");
+     await tab.key("ArrowDown");
+     await sleep(200);
+     const byKey = (await tab.look()).items.find((i) => i.role === "select").name;
+     for (const type of ["mousePressed", "mouseReleased"]) await tab.cdp("Input.dispatchMouseEvent", { type, x: size.x + 20, y: size.y + 10, button: "left", clickCount: 1 });
+     await sleep(200);
+     for (const type of ["mousePressed", "mouseReleased"]) await tab.cdp("Input.dispatchMouseEvent", { type, x: size.x + 20, y: size.y + 10, button: "right", clickCount: 1 });
+     await sleep(200);
+     const day = of("Day");
+     for (const type of ["mousePressed", "mouseReleased"]) await tab.cdp("Input.dispatchMouseEvent", { type, x: day.x + day.w - 14, y: day.y + 18, button: "left", clickCount: 1 });
+     await sleep(200);
+     await tab.key("Space");
+     await tab.click(of("Colour").ref);
+     await sleep(200);
+     await tab.click("Pick a colour");
+     await sleep(200);
+     await tab.click(of("Far list").ref);
+     await sleep(400);
+     const far = { options: of("Far list").options, set: await tab.select("Far list", "Far away") };
+     const small = await tab.select("Size", "small");
+     await tab.fill("Size", "Large");
+     await tab.fill("Day", "2026-12-31");
+     await tab.fill("Colour", "#ff8800");
+     const no = [await why(() => tab.select("Size", "Huge")), await why(() => tab.select("Size", "Medium")), await why(() => tab.fill("Day", "31.12.2026")), await why(() => tab.select("Pick a colour", "Red"))];
+     await browser.ask("yours");
+     return { options: size.options, byKey, far, small, no };`,
+  );
+  const waits = () => c.lines.some((x) => x.ev === "state" && x.state === "needs-you");
+  await expect.poll(() => waits() || !!doneOf(c, run), { timeout: 45_000 }).toBeTruthy();
+  expect(doneOf(c, run), JSON.stringify(doneOf(c, run))).toBeUndefined();
+  const inFar = <T,>(js: string) =>
+    l.app.evaluate(({ webContents }, code) => {
+      const tab = webContents.getAllWebContents().filter((w) => w.getType() === "webview").sort((a, b) => b.id - a.id)[0]!;
+      return tab.mainFrame.framesInSubtree.find((f) => f.url.endsWith("-far"))!.executeJavaScript(code);
+    }, js) as Promise<T>;
+  expect(await menus()).toBe(0);
+  expect(await inTab("window.__opened")).toEqual([]);
+  expect(await inFar("window.__opened")).toEqual([]);
+  expect(await inTab("[size.value, day.value, hue.value]")).toEqual(["l", "2026-12-31", "#ff8800"]);
+  // The page hears the presses, and each thing set.
+  expect(await inTab("window.__heard.filter((h) => h.startsWith('mousedown')).length")).toBeGreaterThanOrEqual(4);
+  expect(await inTab("window.__heard.filter((h) => h.startsWith('change'))")).toEqual(["change l", "change s", "change l", "change 2026-12-31", "change #ff8800"]);
+  expect(c.lines.filter((x) => x.ev === "log").map((x) => x.text)).toEqual([expect.stringContaining("tab.select("), expect.stringContaining("tab.select(")]);
+
+  // The tab is the person's now: their press opens it, and once the run is
+  // over too. (On a Mac the open list holds the app until it is picked from.)
+  const press = (button: "left" | "right" = "left") =>
+    l.app.evaluate(({ webContents }, button) => {
+      const tab = webContents.getAllWebContents().filter((w) => w.getType() === "webview").sort((a, b) => b.id - a.id)[0]!;
+      const real = Object.getPrototypeOf(tab).sendInputEvent.bind(tab);
+      return tab.mainFrame.executeJavaScript("(() => { window.__opened = []; const r = size.getBoundingClientRect(); return [Math.round(r.x + 20), Math.round(r.y + 10)]; })()").then((at) => {
+        const [x, y] = at as [number, number];
+        for (const type of ["mouseDown", "mouseUp"]) real({ type, x, y, button, clickCount: 1 });
+      });
+    }, button);
+  await expect.poll(async () => (await press("right"), await new Promise((r) => setTimeout(r, 150)), menus())).toBeGreaterThan(0);
+  if (process.platform !== "darwin") {
+    await expect.poll(async () => (await press(), await new Promise((r) => setTimeout(r, 150)), inTab("window.__opened"))).toEqual(["size"]);
+    await inTab("size.blur()");
+  }
+  await l.page.evaluate((id) => (window as unknown as { mafoldHost: { browserRuns: { control(run: string, to: string): void } } }).mafoldHost.browserRuns.control(id, "agent"), run);
+  const d = await done(c, run);
+  expect(d, JSON.stringify(d)).toMatchObject({ ok: true });
+  expect(d.value).toEqual({
+    options: ["Small", "Medium", "Large"],
+    byKey: "Size = l",
+    far: { options: ["Near", "Far away"], set: { value: "Far away", label: "Far away" } },
+    small: { value: "s", label: "Small" },
+    no: [
+      'missing: "Size" has no option "Huge"; it has: Small | Medium | Large',
+      'failed: "Medium" can\'t be set now: the page has it disabled',
+      'failed: "Day" is a date field, and "31.12.2026" isn\'t one: write it as 2026-12-31',
+      'failed: "Pick a colour" is a <button>, not a <select>: click it, then click the option',
+    ],
+  });
+  if (process.platform !== "darwin") await expect.poll(async () => (await press(), await new Promise((r) => setTimeout(r, 150)), inTab("window.__opened"))).toEqual(["size"]);
 });
 
 test("a look reaches into open shadow roots and every frame, and its refs and words act there — in a tab held out of sight", async () => {

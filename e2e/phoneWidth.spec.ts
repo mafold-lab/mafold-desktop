@@ -124,7 +124,7 @@ const SCREENS: Screen[] = [
     layout: SIGNED_IN,
     go: async ({ l, page }) => {
       await menuCommand(l.app, "CmdOrCtrl+,");
-      await text(page, "My Profile");
+      await text(page, "Privacy and Security");
     },
   },
   {
@@ -295,7 +295,7 @@ test("the page in the window is the shots page, on the shell's own host, which o
   // English, not keys.
   await text(page, "Peer");
   await menuCommand(s!.l.app, "CmdOrCtrl+,");
-  await text(page, "My Profile");
+  await text(page, "Privacy and Security");
 });
 
 /** The window at `size`, each of `screens` in it: the OS's picture and the

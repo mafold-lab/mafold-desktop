@@ -70,6 +70,8 @@ class Shown {
  *  question before a press that sends, pays or deletes. */
 export class Bar {
   private readonly shown: Shown;
+  /** The monitor it is on; null: the main one. */
+  display: number | null = null;
 
   constructor(act: (a: ComputerAct) => void) {
     this.shown = new Shown(
@@ -98,7 +100,7 @@ export class Bar {
       async (win) => {
         const [wide, tall] = (await win.webContents.executeJavaScript("(async () => { await Promise.all([...document.images].map((i) => i.src.startsWith('data:') && i.decode().catch(() => {}))); const r = document.getElementById('b').getBoundingClientRect(); return [r.width, r.height]; })()")) as [number, number];
         if (win.isDestroyed()) return;
-        const area = screen.getPrimaryDisplay().workArea;
+        const area = (screen.getAllDisplays().find((d) => d.id === this.display) ?? screen.getPrimaryDisplay()).workArea;
         const width = Math.min(BAR_MAX, Math.max(160, Math.ceil(wide) + 2 * BAR_MARGIN || 0));
         const height = Math.min(area.height, (Math.ceil(tall) || BAR_HEIGHT) + 2 * BAR_MARGIN);
         win.setBounds({ x: Math.round(area.x + (area.width - width) / 2), y: area.y + 8 - BAR_MARGIN, width, height });

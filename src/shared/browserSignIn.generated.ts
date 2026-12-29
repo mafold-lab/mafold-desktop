@@ -21,6 +21,11 @@ export const SESSION_KEY = "mafold.session.v1";
 export const ACCOUNTS_KEY = "mafold.accounts.v1";
 /** The usernames (lower-case) the app lent this tab last time. */
 export const LENT_KEY = "mafold.lent.v1";
+/** In a tab's own `sessionStorage`, for one page: who an agent's tab opens a
+ *  `mafold://` file or app as (cap `browser-runs`). The page takes it out as it
+ *  starts (web lib/placeAlone.ts); the tab's `localStorage`, which every other
+ *  tab shares, never has it. */
+export const PLACE_KEY = "mafold.place.v1";
 /** This device's choices, in the app's own storage (never a tab's). */
 export const PREFS_KEY = "mafold.browserSignIn.v1";
 

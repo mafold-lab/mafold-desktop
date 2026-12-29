@@ -17,6 +17,7 @@ import { careOfKeys, careOfName, careOfPress, middleOf, thingAt, typesReturn } f
 import { Driver } from "../src/main/computerRuns/driver";
 import { accessPage, barPage, carePage, readComputerAct, type BarState, type CareState } from "../src/main/computerRuns/pages";
 import { appRule, byWords, computerCallHelp, computerNamesToo, pickApp, hasWindow, pickWindow, readAnswer, readApps, readComputerCall, readDone, readKeys, readLook, readWindows, wrapComputerProgram } from "../src/main/computerRuns/plan";
+import { AgentScreen, fitIn, isIn, monitor } from "../src/main/computerRuns/screens";
 import { readRunFace } from "../src/main/validate";
 
 const app = (name: string, id: string, running = false, pid = 0) => ({ name, id, running, pid });
@@ -47,9 +48,55 @@ describe("which apps", () => {
   });
 });
 
+describe("the agent's screen", () => {
+  const area = { x: 1512, y: 0, w: 1920, h: 1200 };
+  const win = (id: number, x: number, more = {}) => ({ id, pid: 7, title: "", x, y: 40, w: 400, h: 300, shown: true, away: false, z: 1, ...more });
+  const driver = (fails = false) => {
+    const calls: Array<Record<string, unknown>> = [];
+    return { calls, call: async (name: string, a: Record<string, unknown> = {}) => {
+      calls.push({ name, ...a });
+      if (fails && name === "set_window_frame") throw new Error("no");
+      return { text: "", picture: null, data: name === "agent_display" ? { display_id: 9, x: 1512, y: 0, width: 1920, height: 1200 } : {} };
+    } };
+  };
+  it("counts the monitors from the main one, left to right", () => {
+    const d = (id: number, x: number) => ({ id, bounds: { x, y: 0, width: 100, height: 50 } });
+    expect(monitor([d(1, 0), d(5, 100), d(4, -100)], 1, 2)).toEqual({ id: 4, area: { x: -100, y: 0, w: 100, h: 50 } });
+    expect(monitor([d(1, 0), d(5, 100), d(4, -100)], 1, 3)?.id).toBe(5);
+    expect(monitor([d(1, 0)], 1, 2)).toBeNull();
+  });
+  it("keeps a window's size where it fits", () => {
+    expect(fitIn(win(1, 0), area)).toEqual({ x: 1552, y: 40, w: 400, h: 300 });
+    expect(fitIn({ x: 0, y: 0, w: 5000, h: 5000 }, area)).toEqual({ x: 1552, y: 40, w: 1840, h: 1120 });
+    expect(isIn(win(1, 1400), area)).toBe(true);
+    expect(isIn(win(1, 1200), area)).toBe(false);
+  });
+  it("takes the windows somebody could see, once, and puts each back", async () => {
+    const d = driver();
+    const s = await AgentScreen.ownOne(d);
+    expect(d.calls[0]).toMatchObject({ name: "[1] Used by Mafold", action: "create" });
+    expect(await s.gather(d, [win(1, 10), win(2, 20, { shown: false }), win(3, 1600), win(4, 30, { shown: false, away: true })])).toBe(true);
+    expect(await s.gather(d, [win(1, 1552), win(4, 1552)])).toBe(false);
+    await s.leave(d, true);
+    expect(d.calls.filter((c) => c.name === "set_window_frame").map((c) => [c.window_id, c.x])).toEqual([[1, 1552], [4, 1552], [1, 10], [4, 30]]);
+    expect(d.calls.at(-1)).toMatchObject({ name: "agent_display", action: "remove", display_id: 9 });
+  });
+  it("lets be a window that won't go, or won't stay", async () => {
+    const no = driver(true);
+    const s = await AgentScreen.ownOne(no);
+    for (let i = 0; i < 5; i++) expect(await s.gather(no, [win(1, 10)])).toBe(false);
+    expect(no.calls.filter((c) => c.name === "set_window_frame")).toHaveLength(1);
+    const d = driver();
+    for (let i = 0; i < 5; i++) await s.gather(d, [win(2, 10)]);
+    expect(d.calls).toHaveLength(3);
+  });
+});
+
 describe("the program's calls", () => {
   const call = (o: unknown) => readComputerCall(JSON.stringify(o));
   it("reads each", () => {
+    for (const on of ["hidden", "here", 2]) expect(call({ op: "screen", on })).toEqual({ op: "screen", on });
+    for (const on of [1, "2", null, 2.5]) expect(call({ op: "screen", on })).toBeNull();
     expect(call({ op: "open", name: " Notes " })).toEqual({ op: "open", name: "Notes" });
     expect(call({ op: "click", app: "a.a", target: "e12" })).toEqual({ op: "click", app: "a.a", target: { ref: "e12" }, count: 1, button: "left" });
     expect(call({ op: "click", app: "a.a", target: { x: 10.4, y: 2 }, count: 2, button: "right", front: true, window: 7 })).toEqual({ op: "click", app: "a.a", window: 7, front: true, target: { x: 10, y: 2 }, count: 2, button: "right" });
@@ -177,7 +224,7 @@ describe("the program", () => {
   it("says where it is wrong, and what there is", () => {
     expect(syntaxError("return (", wrapComputerProgram)).toMatch(/line/);
     expect(syntaxError("return 1", wrapComputerProgram)).toBeNull();
-    expect(computerNamesToo("TypeError: app.press is not a function")).toMatch(/computer has apps, open, ask/);
+    expect(computerNamesToo("TypeError: app.press is not a function")).toMatch(/computer has apps, screen, open, ask/);
   });
 });
 
@@ -211,6 +258,10 @@ describe("what the person is asked before", () => {
     for (const n of ["Send", "send now", "Send Message", "Save and Send", "Submit", "Post", "发送", "发送(S)", "发送 (Enter)", "發送", "傳送", "发表", "确认发送", "送信", "Senden"]) expect(careOfName(n), n).toBe("send");
     for (const n of ["Pay", "Pay $12.00", "Buy Now", "Place your order", "Confirm payment", "立即支付", "付款", "转账", "确认支付"]) expect(careOfName(n), n).toBe("pay");
     for (const n of ["Delete", "Delete Note", "Move to Trash", "Don’t Save", "删除", "确认删除", "清空聊天记录", "移到废纸篓", "Remove…"]) expect(careOfName(n), n).toBe("delete");
+  });
+  it("asks before paying wherever the word stands in the button (ops 12-29)", () => {
+    for (const n of ["极速支付", "免密支付", "微信支付", "支付宝支付", "一键下单", "先用后付", "立即抢购", "继续支付", "确认并支付", "同意协议并支付", "去支付", "¥23.50 极速支付", "免密支付 ¥23.50 已优惠 ¥5.00", "合计 ¥23.5 去结算(2)", "发红包", "塞钱进红包", "立即开通", "确认收货", "发起拼单", "極速付款", "今すぐ購入", "바로 구매", "Continue to payment", "Proceed to checkout", "Complete purchase", "Submit order", "Agree and pay", "Apple Pay", "Slide to pay $8.20"]) expect(careOfName(n), n).toBe("pay");
+    for (const n of ["已支付", "待付款", "取消支付", "支付方式", "支付记录", "支付密码", "支付成功", "充值记录", "红包记录", "支付宝", "暂不支付", "Payment methods", "PayPal", "How to pay", "Order history", "我昨天在美团上支付了两次你帮我看看是不是重复了"]) expect(careOfName(n), n).toBeNull();
   });
   it("leaves the rest alone: a chat, a list, a message that has the word", () => {
     for (const n of ["", "File Transfer", "文件传输助手", "Sender", "Sent", "已发送", "Don't send", "不发送", "订阅号", "Payments", "Search", "Save", "Paste", "Postpone", "删除线文字样式的说明在这里可以看到吗", "Send me the file when you have a minute, I am at the office", "Undelete"]) expect(careOfName(n), n).toBeNull();

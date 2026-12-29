@@ -130,6 +130,10 @@ export const LOOK_SCRIPT = `(() => {
     refs.set(ref, el);
     const item = { ref, role, name: clean(said) + value, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
     if (r.bottom < 0 || r.top > vh) item.off = true;
+    if (tag === "SELECT") {
+      item.options = [...on.options].slice(0, 40).map((o) => clean(o.label));
+      if (on.options.length > 40) item.options.push("… " + (on.options.length - 40) + " more");
+    }
     items.push(item);
     if (items.length >= 300) break;
   }

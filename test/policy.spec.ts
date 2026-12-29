@@ -11,6 +11,7 @@ import {
   hardenSite,
   isApiDownload,
   mayAttachSite,
+  NAMED_TO,
   permissionAllowed,
   shellUserAgent,
   siteAsks,
@@ -212,6 +213,9 @@ describe("a site on a tab", () => {
   it("says it is a browser", () => {
     expect(siteUserAgent("Mozilla/5.0 (X11) Chrome/152 Safari/537.36 mafold-desktop/0.1.5 Electron/44.5.1 MafoldDesktop/0.1.5")).toBe("Mozilla/5.0 (X11) Chrome/152 Safari/537.36");
   });
+  it("names the app to Google's sign-in and to nobody else", () => {
+    expect(NAMED_TO).toEqual(["https://accounts.google.com/*"]);
+  });
 
   const key = (over: Partial<Parameters<typeof siteShortcut>[0]>) => ({ type: "keyDown", key: "", control: false, meta: false, alt: false, shift: false, ...over });
   it("answers a tab's keys", () => {
@@ -225,6 +229,10 @@ describe("a site on a tab", () => {
     expect(siteShortcut(key({ key: "N", meta: true, shift: true }), true)).toBe("new-incognito");
     expect(siteShortcut(key({ key: "N", control: true, shift: true }), false)).toBe("new-incognito");
     expect(siteShortcut(key({ key: "n", meta: true }), true)).toBeNull();
+    // ⌥⌘I arrives as the accent it would type.
+    expect(siteShortcut(key({ key: "ˆ", code: "KeyI", meta: true, alt: true }), true)).toBe("devtools");
+    expect(siteShortcut(key({ key: "F12" }), false)).toBe("devtools");
+    expect(siteShortcut(key({ key: "I", code: "KeyI", control: true, shift: true }), false)).toBe("devtools");
   });
 
   it("leaves every other key to the site", () => {
@@ -233,6 +241,9 @@ describe("a site on a tab", () => {
     expect(siteShortcut(key({ key: "w", meta: true, shift: true }), true)).toBeNull();
     expect(siteShortcut(key({ key: "ArrowLeft", alt: true }), true)).toBeNull(); // ⌥← is a word on a Mac
     expect(siteShortcut(key({ type: "keyUp", key: "w", meta: true }), true)).toBeNull();
+    expect(siteShortcut(key({ key: "F12" }), true)).toBeNull();
+    expect(siteShortcut(key({ key: "i", code: "KeyI", meta: true }), true)).toBeNull(); // italic
+    expect(siteShortcut(key({ key: "i", code: "KeyI", control: true }), false)).toBeNull();
   });
 });
 
@@ -263,10 +274,11 @@ describe("permissionAllowed", () => {
     expect(ask("clipboard-sanitized-write")).toBe(true);
     expect(ask("fullscreen")).toBe(true);
   });
-  it("gives the microphone, never the camera or the screen", () => {
+  it("gives the microphone and the camera, never the screen", () => {
     expect(ask("media", { mediaTypes: ["audio"] })).toBe(true);
-    expect(ask("media", { mediaTypes: ["video"] })).toBe(false);
-    expect(ask("media", { mediaTypes: ["audio", "video"] })).toBe(false);
+    expect(ask("media", { mediaTypes: ["video"] })).toBe(true);
+    expect(ask("media", { mediaTypes: ["audio", "video"] })).toBe(true);
+    expect(ask("media", { mediaTypes: ["audio", "screen"] })).toBe(false);
     expect(ask("media", { mediaTypes: [] })).toBe(false);
     expect(ask("display-capture")).toBe(false);
   });

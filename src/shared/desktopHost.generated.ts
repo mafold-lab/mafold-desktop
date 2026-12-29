@@ -160,6 +160,16 @@ export const HOST_CAPS = [
   // answers with what the agent looks like (`computerRuns.face`). Only where
   // the app came with its driver.
   "computer-runs",
+  // `computer-access` (macOS, beside `computer-runs`) — the two settings an
+  // agent's run in the person's apps needs, read and opened from the page
+  // before any run asks (`computerAccess`; ops 12-28, the «set up your Mafold»
+  // page). The switches themselves are macOS's, in System Settings.
+  "computer-access",
+  // `daemon-default` — `daemon.enable(username, { byDefault: true })`: link this
+  // computer without the native question (ops 12-28 「如果是在desktop, 本地电脑是
+  // 默认连接上」). Not for a computer another mafold runs, nor for somebody who
+  // turned it off here: that answers `cancelled`, and stays a press.
+  "daemon-default",
   // `browser-profiles` (macOS) — the logins of the person's Chrome and Safari
   // profiles, brought into Mafold's browser (Settings ▸ Connections ▸ Browsers,
   // flag `browserProfiles`). `browsers.list` finds the profiles on this
@@ -345,6 +355,15 @@ export const HOST_CAPS = [
   // once it ends (`perfLog.send`, PerfSend). Nothing in it leaves
   // the computer; `perfLog.show` opens the folder.
   "perf-log",
+  // `wechat-stickers` (macOS, Windows) — the stickers WeChat keeps on this
+  // computer, for Settings ▸ Stickers ▸ Import (flag `stickerImport`, ops 12-28).
+  // `wechat.stickers` asks the person first, in the shell's own dialog, once per
+  // launch, then lists them, newest first, under names made up for this list;
+  // `wechat.thumbs` and `wechat.read` hand over the pictures. WeChat's files are
+  // only read, and nothing leaves the computer until the page uploads what the
+  // person picked. A moving sticker comes in WeChat's own format, which the page
+  // turns into a GIF (mafold-web lib/wechatSticker).
+  "wechat-stickers",
 ] as const;
 
 export type HostCap = (typeof HOST_CAPS)[number];
@@ -629,6 +648,8 @@ export interface SiteAgentItem {
   w: number;
   h: number;
   off?: boolean;
+  /** What a list (`<select>`) has to pick from. */
+  options?: string[];
 }
 
 /** What an agent sees of its tab. `text`: the page's words, cut short.
@@ -682,6 +703,12 @@ export const BROWSER_RUN_ENDS: readonly BrowserRunState[] = ["done", "failed", "
  *     row. Only a tab this agent opened (`by`), in `profile`, not private and
  *     in no run now: mark it, load it if it isn't, and answer as `open`. One
  *     `run` has already: answer with it, as it is.
+ *   - `place` — a run is about to open a `mafold://` address (ops 12-27
+ *     「我希望mafold browser use可以用这些mafold://」), a file or an app: answer
+ *     `browserRuns.place(ask, who)` with who is signed in here. The tab itself
+ *     is asked for with `open`, on the address's web link (`/open/…`), and that
+ *     page draws the one thing and nothing around it (web lib/placeAlone.ts).
+ *     Unanswered within `BROWSER_RUN_PLACE_MS`, the page is older than this.
  * A run that `failed` closes the tabs it opened, but none it resumed and none
  * the person has looked at, pinned or has on screen.
  */
@@ -690,7 +717,18 @@ export type BrowserRunsEvent =
   | { kind: "state"; run: string; agent: string; profile: string; state: BrowserRunState; why?: string; tabs: number[] }
   | { kind: "close"; run: string; tab: number }
   | { kind: "row"; ask: string; run: string; agent: string; close?: string[] }
-  | { kind: "resume"; ask: string; run: string; agent: string; profile: string; tab: string };
+  | { kind: "resume"; ask: string; run: string; agent: string; profile: string; tab: string }
+  | { kind: "place"; ask: string; run: string; agent: string; place: string };
+
+/** How long the page has to say who a `place` is opened as: it only looks it up. */
+export const BROWSER_RUN_PLACE_MS = 3_000;
+
+/** Who a place is opened as (`browserRuns.place`). */
+export interface PlaceSession {
+  userId: string;
+  username: string;
+  token: string;
+}
 
 /** A tab open in the app, as an agent's program sees it (`browser.row()`). */
 export interface BrowserRowTab {
@@ -718,6 +756,12 @@ export interface BrowserRowTab {
 export interface BrowserRow {
   tabs: BrowserRowTab[];
   closed: number;
+}
+
+/** `computer-access`: macOS's Accessibility and Screen Recording, for Mafold. */
+export interface ComputerGrants {
+  accessibility: boolean;
+  screen: boolean;
 }
 
 /** `computer-runs`: how an agent's run in the person's apps stands. `app`: the
@@ -790,6 +834,21 @@ export interface BrowserSite {
  *  no Full Disk Access (Safari), the profile is gone, another import of it
  *  is running, or anything else (`detail`, for the log). */
 export type BrowserError = "keychain" | "full-disk-access" | "gone" | "busy" | "failed";
+
+/** Why `browsers.list` has nothing of a browser: it has no data on this
+ *  computer (`absent`), it has some but no profile with sign-ins (`unused`),
+ *  macOS kept Mafold out of its folder, or reading it failed. */
+export type BrowserNone = "absent" | "unused" | "full-disk-access" | "failed";
+
+/** Why there are no stickers to pick from. `refused`: the person said no;
+ *  `absent`: WeChat 4 has none on this computer; `locked`: it has, and what
+ *  opens them isn't here (WeChat was never signed in here, or keeps it
+ *  elsewhere by now); `no-access`: the system kept WeChat's folder from the app
+ *  (macOS asks the person itself). */
+export type WeChatStickersError = "refused" | "absent" | "locked" | "no-access" | "failed";
+export type WeChatStickersResult = { ok: true; ids: string[] } | { ok: false; error: WeChatStickersError };
+/** The most small pictures one `wechat.thumbs` call answers. */
+export const WECHAT_THUMBS_MAX = 60;
 
 export type BrowserImportResult =
   | { ok: true; sites: number; cookies: number; at: number }
@@ -1623,6 +1682,10 @@ export interface MafoldHost {
     tab(ask: string, tab: number | null): void;
     /** The answer to a `row`. An older shell has no such method, and never asks. */
     row?(ask: string, row: BrowserRow): void;
+    /** The answer to a `place`: who is signed in here, or null for nobody. The
+     *  shell hands it to that one page of that one tab. An older shell has no
+     *  such method, and never asks. */
+    place?(ask: string, who: PlaceSession | null): void;
     /** Stop: the program ends at once. Its tabs stay, the person's. */
     stop(run: string): void;
     /** Take over (`you`) or Hand back (`agent`): while the person has a
@@ -1631,6 +1694,13 @@ export interface MafoldHost {
   };
   /** `computer-runs` only — check the cap; an older shell has no such object. */
   computerRuns?: { face(agent: string, face: ComputerRunFace): void };
+  /** `computer-access` only — check the cap; an older shell has no such object. */
+  computerAccess?: {
+    /** Which of the two are on for Mafold; null when that can't be told. */
+    read(): Promise<ComputerGrants | null>;
+    /** Have macOS list Mafold under the setting, and open it there. */
+    open(which: keyof ComputerGrants): Promise<void>;
+  };
   /** `site-freeze` only — check the cap; an older shell has no such method.
    *  `tab` is the site's `<webview>` (`getWebContentsId()`). False: not one of
    *  the page's site tabs, or it is gone. */
@@ -1656,10 +1726,22 @@ export interface MafoldHost {
   /** `site-signin` only — check the cap; an older shell has no such method.
    *  Said on every load and every change; the last word holds. */
   setSiteSignIn?(s: SiteSignIn): void;
+  /** `wechat-stickers` only — check the cap; an older shell has no such object. */
+  wechat?: {
+    /** The stickers WeChat keeps here, newest first, once the person said yes. */
+    stickers(): Promise<WeChatStickersResult>;
+    /** Their small pictures, in the order asked, at most WECHAT_THUMBS_MAX;
+     *  null for one WeChat keeps none of. */
+    thumbs(ids: string[]): Promise<(Uint8Array | null)[]>;
+    /** One sticker whole: a GIF, PNG, JPEG or WebP, or WeChat's own `wxgf`. */
+    read(id: string): Promise<Uint8Array | null>;
+  };
   /** `browser-profiles` only — check the cap; an older shell has no such object. */
   browsers?: {
     /** Every Chrome and Safari profile on this computer, imported or not. */
     list(): Promise<BrowserProfile[]>;
+    /** Why `list` had nothing of `browser`. Absent in a shell from before it. */
+    whyNone?(browser: BrowserKind): Promise<BrowserNone>;
     /** The sites a profile holds logins for, most cookies first. Reading
      *  Chrome's asks the Keychain nothing: only names and counts. */
     sites(id: string): Promise<BrowserSitesResult>;
@@ -1775,7 +1857,10 @@ export interface MafoldHost {
    *  native dialog the page cannot answer. */
   daemon: {
     status(): Promise<DaemonStatus>;
-    enable(username: string): Promise<DaemonEnableResult>;
+    /** `byDefault` (`daemon-default` only — check the cap; an older shell asks
+     *  all the same): the app does it itself, so nothing is asked, and a
+     *  computer where the person turned it off is left off (`cancelled`). */
+    enable(username: string, opts?: { byDefault?: boolean }): Promise<DaemonEnableResult>;
     disable(username: string): Promise<DaemonDisableResult>;
     /** `bot-restart` only — check the cap; an older shell has no such method.
      *  Restart the bot `name` (as in `bots`); it counts once its new process
@@ -1908,12 +1993,19 @@ export const IPC = {
   siteDataClear: "mafold-host:site-data-clear",
   browserRunsTab: "mafold-host:browser-runs-tab",
   browserRunsRow: "mafold-host:browser-runs-row",
+  browserRunsPlace: "mafold-host:browser-runs-place",
   browserRunsStop: "mafold-host:browser-runs-stop",
   browserRunsControl: "mafold-host:browser-runs-control",
   computerRunsFace: "mafold-host:computer-runs-face",
+  computerAccessRead: "mafold-host:computer-access-read",
+  computerAccessOpen: "mafold-host:computer-access-open",
   siteFreeze: "mafold-host:site-freeze",
   siteRest: "mafold-host:site-rest",
+  wechatStickers: "mafold-host:wechat-stickers",
+  wechatThumbs: "mafold-host:wechat-thumbs",
+  wechatRead: "mafold-host:wechat-read",
   browsersList: "mafold-host:browsers-list",
+  browsersWhyNone: "mafold-host:browsers-why-none",
   browsersSites: "mafold-host:browsers-sites",
   browsersImport: "mafold-host:browsers-import",
   browsersForget: "mafold-host:browsers-forget",

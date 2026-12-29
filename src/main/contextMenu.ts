@@ -21,8 +21,11 @@ export function menuWindowOf(contents: WebContents, shell: Pick<Shell, "page" | 
   return BrowserWindow.fromWebContents(page) ?? undefined;
 }
 
-export function attachContextMenu(contents: WebContents, shell: Shell): void {
+/** `inspect`: a site's, for DevTools at a point of it (sites.ts). */
+export function attachContextMenu(contents: WebContents, shell: Shell, inspect?: (x: number, y: number) => void): void {
   contents.on("context-menu", (_e, p) => {
+    // An agent's right press: the menu would come up over the person's work.
+    if (shell.browserRuns?.works(contents)) return;
     const t = (k: string) => shell.strings.t(k);
     const items: MenuItemConstructorOptions[] = [];
 
@@ -75,6 +78,11 @@ export function attachContextMenu(contents: WebContents, shell: Shell): void {
     }
 
     while (items.length && items[items.length - 1].type === "separator") items.pop();
+    if (inspect) {
+      // The key is the site's own (`siteShortcut`), shown here, not taken.
+      const accelerator = process.platform === "darwin" ? "Alt+Command+I" : "F12";
+      items.push({ type: "separator" }, { label: t("desktop.context.inspect"), accelerator, registerAccelerator: false, click: () => inspect(p.x, p.y) });
+    }
     // Over the window it was asked in: none found (it is going), none at all.
     const win = menuWindowOf(contents, shell);
     if (items.length && win) Menu.buildFromTemplate(items).popup({ window: win });

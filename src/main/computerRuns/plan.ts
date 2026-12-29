@@ -5,8 +5,10 @@
 
 import { MAX_CALL } from "../browserRuns/channels";
 import { MAX_READ, PRELUDE_BASE, RunCallError, wrapWith } from "../browserRuns/plan";
+import type { ScreenWant } from "./screens";
 
 /** One run at a time: one bar, and one agent in the person's apps. */
+/** Where none has a desktop of its own; with them, desktops.ts `MAX_DESKTOPS`. */
 export const MAX_COMPUTER_RUNS = 1;
 /** Apps a run may have open. */
 export const MAX_APPS = 8;
@@ -26,6 +28,8 @@ export interface AppInfo {
   running: boolean;
   /** 0 while it isn't running. */
   pid: number;
+  /** The one the person is in now. */
+  front?: true;
 }
 
 /** `no`: never. `look`: seen, not touched. `yes`: once the person said so. */
@@ -116,7 +120,7 @@ export function readApps(v: unknown): AppInfo[] {
     const a = obj(x);
     if (!a || typeof a.name !== "string" || typeof a.bundle_id !== "string" || !a.bundle_id) continue;
     const was = byId.get(a.bundle_id);
-    byId.set(a.bundle_id, { id: a.bundle_id, name: was?.name ?? a.name.slice(0, 120), running: a.running === true || !!was?.running, pid: a.running === true && typeof a.pid === "number" && a.pid > 0 ? a.pid : (was?.pid ?? 0) });
+    byId.set(a.bundle_id, { id: a.bundle_id, name: was?.name ?? a.name.slice(0, 120), running: a.running === true || !!was?.running, pid: a.running === true && typeof a.pid === "number" && a.pid > 0 ? a.pid : (was?.pid ?? 0), ...(a.active === true || was?.front ? { front: true as const } : null) });
   }
   return [...byId.values()];
 }
@@ -192,6 +196,7 @@ interface Act extends InApp {
 
 export type ComputerCall =
   | { op: "apps" }
+  | { op: "screen"; on: ScreenWant }
   | { op: "open"; name: string }
   | { op: "ask"; why: string }
   | ({ op: "windows" } & InApp)
@@ -244,6 +249,7 @@ export function readComputerCall(json: unknown): ComputerCall | null {
   }
   if (!o) return null;
   if (o.op === "apps") return { op: "apps" };
+  if (o.op === "screen") return o.on === "hidden" || o.on === "here" || (typeof o.on === "number" && Number.isInteger(o.on) && o.on >= 2 && o.on <= 9) ? { op: "screen", on: o.on } : null;
   if (o.op === "open") {
     const name = words(o.name, 200);
     return name ? { op: "open", name } : null;
@@ -293,6 +299,7 @@ export function readComputerCall(json: unknown): ComputerCall | null {
 
 /** How each call is written: what a program hears for one that isn't. */
 const USAGE: Partial<Record<string, string>> = {
+  screen: 'computer.screen(where), before the first computer.open: "hidden" (as without it: a desktop of your own), 2 or 3 (that monitor of your owner\'s), or "here" (each window where it is)',
   open: 'computer.open(name) takes an app\'s name or its bundle id: computer.open("Notes")',
   look: 'app.look({find: "words", window: id}) — both can be left out',
   click: `app.click(target, {count: 1–3, button: "right", front: true}): target is a ref from app.look() ("e12"), the words on the thing, or a point of the last picture, {x, y}`,
@@ -486,7 +493,7 @@ export function readDone(a: Answer): { done: "confirmed" | "unsure"; note?: stri
 
 // ── the words the program runs in ───────────────────────────────────────────
 
-export const COMPUTER_NAMES = ["apps", "open", "ask"] as const;
+export const COMPUTER_NAMES = ["apps", "screen", "open", "ask"] as const;
 export const APP_NAMES = ["name", "id", "windows", "look", "shot", "click", "type", "fill", "key", "scroll"] as const;
 
 /** What a program threw, with what there is when it called something there isn't. */
@@ -521,6 +528,7 @@ ${PRELUDE_BASE}
   };
   const computer = Object.freeze({
     apps: () => call("apps"),
+    screen: (on) => call("screen", { on }),
     open: async (name) => app(await call("open", { name: String(name) })),
     ask: (why) => call("ask", { why: String(why) }),
   });

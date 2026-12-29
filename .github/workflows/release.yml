@@ -173,11 +173,14 @@ jobs:
         run: |
           set -euo pipefail
           for app in release/mac*/Mafold.app; do
-            f="$app/Contents/Resources/app.asar.unpacked/dist/native/hands.node"
-            [ "$(lipo -archs "$f" | tr ' ' '\n' | sort | xargs)" = "arm64 x86_64" ] || { echo "::error::$f: $(lipo -archs "$f")"; exit 1; }
-            codesign --verify --strict "$f"
-            codesign -dv "$f" 2>&1 | grep -q '^TeamIdentifier=UGZPUZZYDD$' || { echo "::error::$f is not signed by team UGZPUZZYDD"; exit 1; }
+            for n in hands desktops; do
+              f="$app/Contents/Resources/app.asar.unpacked/dist/native/$n.node"
+              [ "$(lipo -archs "$f" | tr ' ' '\n' | sort | xargs)" = "arm64 x86_64" ] || { echo "::error::$f: $(lipo -archs "$f")"; exit 1; }
+              codesign --verify --strict "$f"
+              codesign -dv "$f" 2>&1 | grep -q '^TeamIdentifier=UGZPUZZYDD$' || { echo "::error::$f is not signed by team UGZPUZZYDD"; exit 1; }
+            done
           done
+          node -e 'const m={exports:{}};process.dlopen(m,require("path").resolve("dist/native/desktops.node"));if(typeof m.exports.open!=="function"||!Array.isArray(m.exports.showing()))process.exit(1)'
           node -e 'const m={exports:{}};process.dlopen(m,require("path").resolve("dist/native/hands.node"));if(typeof m.exports.watch!=="function"||typeof m.exports.read!=="function")process.exit(1)'
       - name: The bundled cli kept its own signature
         run: |

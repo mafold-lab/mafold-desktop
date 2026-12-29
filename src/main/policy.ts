@@ -260,7 +260,7 @@ export interface PermissionAsk {
 export function permissionAllowed(ask: PermissionAsk, o: Origins): boolean {
   const ours = parse(ask.requestingOrigin)?.origin === o.webOrigin;
   if (ours && ask.isMainFrame && MAIN_FRAME.has(ask.permission)) {
-    if (ask.permission === "media") return !!ask.mediaTypes?.length && ask.mediaTypes.every((t) => t === "audio");
+    if (ask.permission === "media") return !!ask.mediaTypes?.length && ask.mediaTypes.every((t) => t === "audio" || t === "video");
     if (ask.permission === "openExternal") return !!ask.externalURL && isExternalUrl(ask.externalURL);
     return true;
   }
@@ -289,11 +289,12 @@ export const siteQuestion = (asks: readonly string[]): string =>
   `desktop.site.ask.${[...asks].sort().map((a, i) => (i ? `And${a[0].toUpperCase()}${a.slice(1)}` : a)).join("")}`;
 
 /** Keys pressed in a site never reach the page. These are the ones a tab owes
- *  the person: all but `back` and `forward` go to the page as commands. */
-export type SiteKey = "close-tab" | "focus-address" | "new-incognito" | "back" | "forward";
+ *  the person: all but `back`, `forward` and `devtools` go to the page as
+ *  commands. */
+export type SiteKey = "close-tab" | "focus-address" | "new-incognito" | "back" | "forward" | "devtools";
 
 export function siteShortcut(
-  input: { type: string; key: string; control: boolean; meta: boolean; alt: boolean; shift: boolean },
+  input: { type: string; key: string; code?: string; control: boolean; meta: boolean; alt: boolean; shift: boolean },
   mac: boolean,
 ): SiteKey | null {
   if (input.type !== "keyDown") return null;
@@ -306,6 +307,10 @@ export function siteShortcut(
     if (mac && key === "[") return "back";
     if (mac && key === "]") return "forward";
   }
+  // DevTools, as in Chrome: ⌥⌘I, or F12 and Ctrl+Shift+I. ⌥I types an accent on
+  // a Mac, so the key is known by where it is, not by what it writes.
+  if (mac ? mod && input.alt && !input.shift && input.code === "KeyI" : mod && !input.alt && input.shift && key === "i") return "devtools";
+  if (!mac && key === "f12" && !input.control && !input.meta && !input.alt && !input.shift) return "devtools";
   const altOnly = input.alt && !input.control && !input.meta && !input.shift;
   if (!mac && altOnly && key === "arrowleft") return "back";
   if (!mac && altOnly && key === "arrowright") return "forward";
@@ -329,6 +334,14 @@ export const siteUserAgent = (chromiumUa: string): string =>
 export function shellUserAgent(chromiumUa: string, version: string): string {
   return `${siteUserAgent(chromiumUa)} MafoldDesktop/${version}`;
 }
+
+/**
+ * Where a site's request goes out under the app's own name (`shellUserAgent`)
+ * and not `siteUserAgent`'s: Google's sign-in, and nothing else. Google refuses
+ * an Electron app that says it is plain Chrome there ("This browser or app may
+ * not be secure"), and lets one through that says what it is.
+ */
+export const NAMED_TO = ["https://accounts.google.com/*"];
 
 /** The page's own origin, or null for anything that is not a URL we can name. */
 export const originOf = (raw: string): string | null => parse(raw)?.origin ?? null;

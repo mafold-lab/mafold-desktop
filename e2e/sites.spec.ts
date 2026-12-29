@@ -99,6 +99,33 @@ test("the shell offers site tabs on every system", async () => {
   expect(caps).toContain("site-incognito");
 });
 
+// Google refuses a sign-in from an Electron app that says it is plain Chrome.
+// The name is read as the request goes out; nothing reaches Google (the host
+// leads nowhere here).
+test("Google's sign-in hears the app's own name, every other site plain Chromium's", async () => {
+  await l.app.close();
+  l = await launch(origins.web, origins.api, {}, ["--host-resolver-rules=MAP accounts.google.com ~NOTFOUND"]);
+  await l.page.waitForSelector("#h");
+  for (const partition of [SITE_PARTITION, SITE_INCOGNITO_PARTITION]) {
+    await l.app.evaluate(({ session }, p) => {
+      const g = globalThis as unknown as { __sent: Record<string, string> };
+      g.__sent = {};
+      session.fromPartition(p).webRequest.onSendHeaders((d) => {
+        if (d.resourceType === "mainFrame") g.__sent[new URL(d.url).origin] = d.requestHeaders["User-Agent"];
+      });
+    }, partition);
+    const sent = (origin: string) => l.app.evaluate((_e, o) => (globalThis as unknown as { __sent: Record<string, string> }).__sent[o], origin);
+    await addTag(site({ partition }));
+    await loaded();
+    const plain = await sent(new URL(origins.api).origin);
+    expect(plain).toContain("Chrome/");
+    expect(plain).not.toMatch(/Mafold|Electron/i);
+    await addTag(site({ partition, src: "https://accounts.google.com/" }));
+    await expect.poll(() => sent("https://accounts.google.com")).toMatch(/ MafoldDesktop\/\d+\.\d+\.\d+$/);
+    expect((await sent("https://accounts.google.com")).replace(/ MafoldDesktop\/\S+$/, "")).toBe(plain);
+  }
+});
+
 test.describe("incognito tabs", () => {
   /** One more tag, leaving the others where they are. */
   const addSecond = (attrs: Attrs) =>

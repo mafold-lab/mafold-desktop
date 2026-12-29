@@ -4,7 +4,7 @@
 // clipped, before anything native sees it. Pure, so test/validate.spec.ts
 // covers it without Electron.
 
-import { ALL_CHANNEL, type BrowserRow, type BrowserRowTab, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type WindowCorners, type Appearance, type ComputerRunFace, type DeskAction, type HostEventName, type HostNotification, type PageRect, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
+import { ALL_CHANNEL, WECHAT_THUMBS_MAX, type BrowserRow, type BrowserRowTab, DEFAULT_PROFILE, DESK_ACTIONS, DESK_FRAME, isDeskFrame, type DeskDragAction, MAX_PROFILE_PINS, type ProfilePin, HOST_COMMANDS, MAX_DESK_OPEN, WINDOW_ACTIONS, WINDOW_CORNER, WINDOW_LAYOUTS, type WindowCorners, type Appearance, type ComputerRunFace, type DeskAction, type HostEventName, type HostNotification, type PageRect, type PlaceSession, type SiteSignIn, type UnreadSummary, type WindowAction, type WindowLayout } from "../shared/desktopHost.generated";
 import { clip } from "./limits";
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -205,6 +205,12 @@ export const readProfileId = (v: unknown): string | null =>
     ? v
     : null;
 
+// ── wechat-stickers ─────────────────────────────────────────────────────────
+
+/** Stickers by the names the shell's list gave them (`w0`, `w1` …). */
+export const readWeChatIds = (v: unknown): string[] | null =>
+  Array.isArray(v) && v.length > 0 && v.length <= WECHAT_THUMBS_MAX && v.every((x) => typeof x === "string" && /^w\d{1,6}$/.test(x)) ? v : null;
+
 // ── site-profiles ───────────────────────────────────────────────────────────
 
 /** One of Mafold's profiles, in the only shapes there are: the default, and
@@ -258,6 +264,12 @@ export function readImportSites(v: unknown): { sites?: string[] } | null {
 export const MAX_LENT_ACCOUNTS = 32;
 const TOKEN_RE = /^[A-Za-z0-9_.:~+/=-]{8,512}$/;
 const USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
+
+/** `browserRuns.place`'s word: who is signed in, whole, or nobody. */
+export function readPlaceSession(v: unknown): PlaceSession | null {
+  const a = readLentAccount(v);
+  return a && { userId: a.userId, username: a.username, token: a.token };
+}
 
 function readLentAccount(v: unknown): NonNullable<SiteSignIn["lend"]>["accounts"][number] | null {
   const o = obj(v);

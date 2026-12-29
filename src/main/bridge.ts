@@ -25,7 +25,7 @@ import { SiteRests } from "./siteRest";
 import { searchSuggestions } from "./searchSuggest";
 import { clearSiteData } from "./sites";
 import { setSiteSignIn } from "./siteSignIn";
-import { readAgentName, readAppearance, readAuthorizeUrl, readBrowserRow, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunFace, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWindowAction, readWindowLayout, sameUnread } from "./validate";
+import { readAgentName, readAppearance, readAuthorizeUrl, readBrowserRow, readChatChannel, readConvId, readCornerRadius, readDeskAction, readDeskDragAction, readDeskFrame, readDeskOpen, readScreenPoint, readEventName, readGrantId, readImportSites, readLocale, readNotification, readPageRect, readProfileId, readProfileName, readProfilePins, readRunControl, readRunFace, readPlaceSession, readRunId, readSiteProfileId, readSiteFreeze, readSiteSignIn, readTabId, readUnread, readWeChatIds, readWindowAction, readWindowLayout, sameUnread } from "./validate";
 import { readSavedCorners, saveWindowCorners } from "./windowCorners";
 import {
   DEFAULT_PROFILE,
@@ -38,12 +38,14 @@ import {
   type SiteLogin,
   type BrowserPasswordsResult,
   type SiteProfileInfo,
+  type BrowserNone,
   type BrowserProfile,
   type BrowserSite,
   type BrowserSitesResult,
   type CliInstallResult,
   type CliRollbackCheck,
   type CliUpdateResult,
+  type ComputerGrants,
   type DaemonEnableResult,
   type DaemonStatus,
   type DeskPointer,
@@ -60,7 +62,9 @@ import {
   type ProcessSample,
   type RuntimeLoginResult,
   type RuntimeLoginStart,
+  type WeChatStickersResult,
 } from "../shared/desktopHost.generated";
+import { openGrant } from "./computerRuns/access";
 import type { DaemonManager } from "./daemon/manager";
 import { isChannel, isUsername } from "./daemon/model";
 import type { Updater } from "./updater";
@@ -363,6 +367,10 @@ export function registerBridge(
       const r = readBrowserRow(row);
       if (a && r) runs.answerRow(a, r);
     });
+    on(IPC.browserRunsPlace, (_e, ask, who) => {
+      const a = readRunId(ask);
+      if (a) runs.answerPlace(a, readPlaceSession(who));
+    });
     on(IPC.browserRunsStop, (_e, run) => {
       const r = readRunId(run);
       if (r) runs.stop(r);
@@ -414,6 +422,29 @@ export function registerBridge(
     false,
   );
 
+  // The stickers WeChat keeps here (wechat/). The page names one by an id the list
+  // gave; the person says yes to the list in the shell's own dialog.
+  const wechat = shell.wechat;
+  if (wechat) {
+    handle<WeChatStickersResult>(IPC.wechatStickers, () => wechat.list(), { ok: false, error: "failed" });
+    handle<(Uint8Array | null)[]>(
+      IPC.wechatThumbs,
+      (ids) => {
+        const some = readWeChatIds(ids);
+        return some ? wechat.thumbs(some) : [];
+      },
+      [],
+    );
+    handle<Uint8Array | null>(
+      IPC.wechatRead,
+      (id) => {
+        const one = readWeChatIds([id]);
+        return one ? wechat.read(one[0]) : null;
+      },
+      null,
+    );
+  }
+
   // The person's Chrome and Safari logins (browserProfiles/; macOS, where the
   // cap is offered). The page names a profile by an id `list` made and, for
   // an import, the sites; the Keychain and Full Disk Access ask the person in
@@ -421,6 +452,7 @@ export function registerBridge(
   const browsers = shell.browserProfiles;
   if (os === "macos" && browsers) {
     handle<BrowserProfile[]>(IPC.browsersList, () => browsers.list(), []);
+    handle<BrowserNone>(IPC.browsersWhyNone, (b) => (b === "chrome" || b === "safari" ? browsers.whyNone(b) : "failed"), "failed");
     handle<BrowserSitesResult>(
       IPC.browsersSites,
       (id) => {
@@ -599,6 +631,17 @@ export function registerBridge(
     { error: "refused" },
   );
 
+  // The two macOS settings an agent's run in the person's apps needs, for the
+  // page that sets this computer up (computerRuns/access.ts).
+  handle<ComputerGrants | null>(IPC.computerAccessRead, () => shell.computerRuns?.grants() ?? null, null);
+  handle<void>(
+    IPC.computerAccessOpen,
+    async (which) => {
+      if (shell.computerRuns && (which === "accessibility" || which === "screen")) await openGrant(which);
+    },
+    undefined,
+  );
+
   handle<boolean>(IPC.autostartGet, () => autostart.get(), false);
   handle<boolean>(
     IPC.autostartSet,
@@ -615,7 +658,7 @@ export function registerBridge(
   handle<DaemonStatus | null>(IPC.daemonStatus, () => daemon.refresh(), null);
   handle<DaemonEnableResult>(
     IPC.daemonEnable,
-    (username) => (isUsername(username) ? daemon.enable(username) : { error: "invalid account" }),
+    (username, byDefault) => (isUsername(username) ? daemon.enable(username, byDefault === true) : { error: "invalid account" }),
     { error: "refused" },
   );
   handle<{ ok: boolean; error?: string }>(

@@ -37,6 +37,7 @@ import {
   profilePartition,
   sessionOfProfile,
   type BrowserError,
+  type BrowserNone,
   type BrowserImportResult,
   type BrowserKind,
   type BrowserPasswordsResult,
@@ -46,7 +47,7 @@ import {
   type ProfilePin,
   type SiteProfileInfo,
 } from "../../shared/desktopHost.generated";
-import { chromeHosts, chromePassword, KeychainRefused, listChromeProfiles, readChromeCookies, type ChromeProfile } from "./chrome";
+import { chromeHosts, chromePassword, KeychainRefused, listChromeProfiles, readChromeCookies, scanChromeProfiles, type ChromeProfile } from "./chrome";
 import { asBrowserCookie, chromeKey, cookieUrl, expired, groupSites, ofSites, registrableDomain, setDetails, type BrowserCookie } from "./cookies";
 import { readChromeHistory, readChromeIcons } from "./chromeHistory";
 import { loginsWritten, readChromeLogins } from "./chromeLogins";
@@ -220,6 +221,15 @@ export class BrowserProfiles {
       out.push(this.withImport({ id: `safari:${p.key}`, browser: "safari", name: p.name, machine, sites }));
     }
     return out;
+  }
+
+  /** Why `list` had nothing of a browser (`browsers.whyNone`). Looked at
+   *  again: something there now means the listing itself failed. */
+  async whyNone(browser: BrowserKind): Promise<BrowserNone> {
+    if (browser === "safari") return (await listSafariProfiles(this.home)).profiles.length ? "failed" : "absent";
+    const { none = "failed", error } = scanChromeProfiles(this.home);
+    log(`no chrome profiles: ${none}${error ? ` (${error})` : ""}`);
+    return none;
   }
 
   private withImport(p: BrowserProfile): BrowserProfile {

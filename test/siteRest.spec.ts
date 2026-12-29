@@ -19,6 +19,8 @@ class Tab extends EventEmitter {
   gone = false;
   isDestroyed = () => this.gone;
   isCurrentlyAudible = () => this.loud;
+  inspected = false;
+  isDevToolsOpened = () => this.inspected;
   sound(on: boolean) {
     this.loud = on;
     this.emit("audio-state-changed", { audible: on });
@@ -109,6 +111,16 @@ describe("a tab nobody looks at", () => {
     vi.advanceTimersByTime(REST_MS * 5);
     expect(asked).toEqual([]);
     held = null;
+    vi.advanceTimersByTime(REST_MS);
+    expect(asked).toEqual(["7 still unseen"]);
+  });
+
+  it("a tab whose DevTools are open keeps going until they close", async () => {
+    tab.inspected = true;
+    await rests.set(7, true);
+    vi.advanceTimersByTime(REST_MS * 5);
+    expect(asked).toEqual([]);
+    tab.inspected = false;
     vi.advanceTimersByTime(REST_MS);
     expect(asked).toEqual(["7 still unseen"]);
   });

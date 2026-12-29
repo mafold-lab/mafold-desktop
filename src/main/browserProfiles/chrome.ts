@@ -6,11 +6,12 @@
 // are not, so a profile's sites are read without asking the Keychain anything.
 
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { BrowserNone } from "../../shared/desktopHost.generated";
 import { chromeExpiry, chromeNow, chromeSameSite, decryptChromeValue, type BrowserCookie } from "./cookies";
 
 /** Chrome's folder under a home. */
@@ -33,18 +34,38 @@ export interface ChromeProfile {
 
 type InfoCache = Record<string, { name?: unknown; user_name?: unknown }>;
 
-/** Chrome 155 keeps a profile's cookies at its top; older ones under `Network/`. */
+const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
+/** Nothing there, as opposed to something that wouldn't be read. */
+const missing = (err: unknown): boolean => codeOf(err) === "ENOENT" || codeOf(err) === "ENOTDIR";
+/** macOS's own no is EPERM, and Full Disk Access lifts it. EACCES is the
+ *  file's permissions, which it doesn't. */
+export const whyUnread = (err: unknown): BrowserNone => (codeOf(err) === "EPERM" ? "full-disk-access" : "failed");
+
+/** Chrome 155 keeps a profile's cookies at its top; older ones under `Network/`.
+ *  Null when it has none; throws when they can't be looked at. */
 function cookiesOf(profileDir: string): string | null {
-  for (const p of [join(profileDir, "Cookies"), join(profileDir, "Network", "Cookies")]) if (existsSync(p)) return p;
+  for (const p of [join(profileDir, "Cookies"), join(profileDir, "Network", "Cookies")]) {
+    try {
+      statSync(p);
+      return p;
+    } catch (err) {
+      if (!missing(err)) throw err;
+    }
+  }
   return null;
 }
 
 /** Every profile with a cookie database, in Chrome's order: `Default` first,
  *  then by number. A folder `Local State` doesn't name is still listed, under
- *  its folder's name. */
-export function listChromeProfiles(home: string): ChromeProfile[] {
+ *  its folder's name. With none, `none` is why, and `error` what macOS said. */
+export function scanChromeProfiles(home: string): { profiles: ChromeProfile[]; none?: BrowserNone; error?: string } {
   const base = chromeBase(home);
-  if (!existsSync(base)) return [];
+  let dirs: string[];
+  try {
+    dirs = readdirSync(base).filter((d) => CHROME_PROFILE_DIR.test(d));
+  } catch (err) {
+    return missing(err) ? { profiles: [], none: "absent" } : { profiles: [], none: whyUnread(err), error: String(err) };
+  }
   let info: InfoCache = {};
   try {
     const state = JSON.parse(readFileSync(join(base, "Local State"), "utf8")) as { profile?: { info_cache?: InfoCache } };
@@ -52,24 +73,28 @@ export function listChromeProfiles(home: string): ChromeProfile[] {
   } catch {
     // No Local State, or none readable: the folders still say what is there.
   }
-  let dirs: string[] = [];
-  try {
-    dirs = readdirSync(base).filter((d) => CHROME_PROFILE_DIR.test(d));
-  } catch {
-    return [];
-  }
   const order = (d: string) => (d === "Default" ? 0 : Number(d.slice("Profile ".length)));
-  const out: ChromeProfile[] = [];
+  const profiles: ChromeProfile[] = [];
+  let unread: unknown;
   for (const dir of dirs.sort((a, b) => order(a) - order(b))) {
-    const cookies = cookiesOf(join(base, dir));
+    let cookies: string | null;
+    try {
+      cookies = cookiesOf(join(base, dir));
+    } catch (err) {
+      unread ??= err;
+      continue;
+    }
     if (!cookies) continue;
     const i = info[dir] ?? {};
     const name = typeof i.name === "string" && i.name.trim() ? i.name.trim() : dir;
     const email = typeof i.user_name === "string" && i.user_name.trim() ? i.user_name.trim() : undefined;
-    out.push({ dir, name, ...(email ? { email } : null), cookies, history: join(base, dir, "History"), icons: join(base, dir, "Favicons") });
+    profiles.push({ dir, name, ...(email ? { email } : null), cookies, history: join(base, dir, "History"), icons: join(base, dir, "Favicons") });
   }
-  return out;
+  if (profiles.length) return { profiles };
+  return unread ? { profiles, none: whyUnread(unread), error: String(unread) } : { profiles, none: "unused" };
 }
+
+export const listChromeProfiles = (home: string): ChromeProfile[] => scanChromeProfiles(home).profiles;
 
 type Db = import("node:sqlite").DatabaseSync;
 

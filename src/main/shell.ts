@@ -7,6 +7,7 @@ import { appendFileSync } from "node:fs";
 import { shell as electronShell, webContents as electronWebContents, type BaseWindow, type WebContents } from "electron";
 
 import type { BrowserProfiles } from "./browserProfiles";
+import type { WeChatStickers } from "./wechat";
 import type { BrowserRuns } from "./browserRuns";
 import type { ComputerRuns } from "./computerRuns";
 import type { SiteFreezes } from "./siteFreeze";
@@ -60,6 +61,8 @@ export class Shell {
   /** The person's Chrome and Safari profiles brought in (browserProfiles/);
    *  macOS only. */
   browserProfiles: BrowserProfiles | null = null;
+  /** The stickers WeChat keeps here (wechat/; macOS and Windows). */
+  wechat: WeChatStickers | null = null;
   /** The files the page handed over to save, by token (savedFiles.ts). */
   savedFiles: SavedFiles | null = null;
   /** Where the sites' tabs have been, by browser profile (siteHistory.ts). */

@@ -39,6 +39,26 @@ export async function startOrigins(): Promise<Origins> {
       res.end("self.addEventListener('push', () => {});");
       return;
     }
+    // Our page for a `mafold://` place, in an agent's tab (browserRuns.spec.ts):
+    // it says who it was handed, and what else it finds of a sign-in.
+    if (req.url?.startsWith("/open/")) {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<h1 id="who"></h1><p id="kept"></p>
+<button onclick="this.textContent = 'Place pressed'">Press here</button>
+<a target="_blank" href="/open/app/mafold/flow">The app</a>
+<a target="_blank" href="/app">The chats</a>
+<iframe src="${apiOrigin.replace("127.0.0.1", "localhost")}/place-frame.html" width="300" height="80"></iframe>
+<script>
+  const who = JSON.parse(sessionStorage.getItem("mafold.place.v1") || "null");
+  sessionStorage.removeItem("mafold.place.v1");
+  document.getElementById("who").textContent = who ? "Opened as " + who.username : "Opened as nobody";
+  document.getElementById("kept").textContent = "kept " + JSON.stringify(Object.keys(localStorage).filter((k) => /session|place/.test(k)));
+  document.title = decodeURIComponent(location.pathname.split("/").pop());
+  setTimeout(() => { document.documentElement.dataset.place = who && !location.pathname.endsWith("/9") ? "ready" : "missing"; }, 300);
+</script>`));
+      return;
+    }
     if (req.url?.startsWith("/app")) {
       const page = html(`
 <h1 id="h">fixture app</h1>
@@ -107,6 +127,14 @@ export async function startOrigins(): Promise<Origins> {
     if (req.url === "/download/report.txt") {
       res.writeHead(200, { "content-type": "text/plain", "content-disposition": 'attachment; filename="report.txt"' });
       res.end("hello from the api");
+      return;
+    }
+    // What an app of ours is on its page: a frame from another site.
+    if (req.url === "/place-frame.html") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`<style>@keyframes in { from { opacity: 0 } }</style><script>
+  setTimeout(() => { document.body.innerHTML = '<h1 style="animation: in 400ms">Said in the frame</h1>'; }, 500);
+</script>`));
       return;
     }
     if (req.url === "/frame.html") {
@@ -208,6 +236,28 @@ export async function startOrigins(): Promise<Origins> {
 <p><input name="coupon"></p>
 <p><input type="submit" value="Submit order"></p>
 </form>`));
+      return;
+    }
+    // Lists and fields with a picker (browserRuns.spec.ts), each of which opens
+    // a window of its own; a list in a frame from another site.
+    if (req.url === "/agent-lists" || req.url === "/agent-lists-far") {
+      const far = req.url.endsWith("-far");
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html(`
+<style>select, input, button { display: block; width: 300px; height: 36px; margin: 4px } iframe { width: 340px; height: 120px; border: 0 }</style>
+${far ? '<select aria-label="Far list"><option>Near</option><option>Far away</option></select>' : `
+<a href="#">Size guide</a>
+<label>Size <select id="size"><option value="s">Small</option><option value="m" disabled>Medium</option><option value="l">Large</option></select></label>
+<input id="day" type="date" aria-label="Day">
+<input id="hue" type="color" aria-label="Colour">
+<input id="hidden" type="color" style="position: absolute; opacity: 0; width: 1px; height: 1px; padding: 0; margin: 0" tabindex="-1">
+<button onclick="document.getElementById('hidden').click()">Pick a colour</button>
+<iframe src="${apiOrigin.replace("127.0.0.1", "localhost")}/agent-lists-far"></iframe>`}
+<script>
+  window.__heard = []; window.__opened = [];
+  for (const t of ["mousedown", "input", "change"]) addEventListener(t, (e) => window.__heard.push(t + " " + (e.target.value ?? "")));
+  setInterval(() => { for (const e of document.querySelectorAll(":is(select, input):open")) { const n = e.id || "far"; if (!window.__opened.includes(n)) window.__opened.push(n); } }, 10);
+</script>`));
       return;
     }
     // A site that opens tabs (browserRuns.spec.ts): a link to a new tab, and

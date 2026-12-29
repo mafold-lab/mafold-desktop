@@ -28,7 +28,11 @@ export interface ShellConfig {
     cua?: string;
     /** A stand-in for native/hands.m (e2e/fake-hands.cjs). */
     hands?: string;
+    /** A stand-in for native/desktops.m (e2e/fake-desktops.cjs); without it, none. */
+    desktops?: string;
     confirm?: "yes" | "no";
+    /** A folder that stands in for WeChat's (`wechat-stickers`). */
+    wechat?: string;
     saveAs?: string;
   } | null;
 }
@@ -65,6 +69,7 @@ export function resolveConfig(env: Record<string, string | undefined>, packaged:
     env.MAFOLD_DESKTOP_CLI ||
     env.MAFOLD_DESKTOP_CUA ||
     env.MAFOLD_DESKTOP_TEST_SAVE_AS ||
+    env.MAFOLD_DESKTOP_TEST_WECHAT ||
     confirm
       ? {
           userData: env.MAFOLD_DESKTOP_USER_DATA,
@@ -74,7 +79,9 @@ export function resolveConfig(env: Record<string, string | undefined>, packaged:
           cli: env.MAFOLD_DESKTOP_CLI,
           cua: env.MAFOLD_DESKTOP_CUA,
           hands: env.MAFOLD_DESKTOP_HANDS,
+          desktops: env.MAFOLD_DESKTOP_DESKTOPS,
           confirm,
+          wechat: env.MAFOLD_DESKTOP_TEST_WECHAT,
           saveAs: env.MAFOLD_DESKTOP_TEST_SAVE_AS,
         }
       : null;

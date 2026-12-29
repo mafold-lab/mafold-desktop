@@ -190,6 +190,12 @@ export class SiteFreezes {
       log("site paused and muted, not frozen: an agent's run is using it");
       return true;
     }
+    // The person has its DevTools open, in a window of their own: scripts paused
+    // here would stop there as at a breakpoint of theirs.
+    if (c.isDevToolsOpened()) {
+      log("site paused and muted, not frozen: its DevTools are open");
+      return true;
+    }
     if (sharesProcess(c)) {
       log("site paused and muted, not frozen: its renderer holds another page");
       return true;

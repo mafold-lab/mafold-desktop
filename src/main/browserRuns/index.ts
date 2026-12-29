@@ -25,15 +25,16 @@ import { dialog, type WebContents } from "electron";
 import { log } from "../log";
 import { decideSiteNavigation } from "../policy";
 import type { Shell } from "../shell";
-import { DEFAULT_PROFILE, type BrowserRow, type BrowserRunState, type BrowserRunsEvent } from "../../shared/desktopHost.generated";
+import { DEFAULT_PROFILE, type BrowserRow, type BrowserRunState, type BrowserRunsEvent, type PlaceSession } from "../../shared/desktopHost.generated";
 import { MAX_LOG_LINE } from "./channels";
 import { Door, type DoorClient } from "./door";
 import { Gate } from "./gate";
 import { Keyboard } from "./keyboard";
 import { PageApi } from "./pageApi";
 import { callHelp, grantKey, leftOpen, LOAD_MS, MAX_LOG, MAX_RUNS, MAX_TABS, namesToo, OWN_PROFILE, ownProfileName, pickFiles, readOutcome, readRunCall, RunCallError, syntaxError, wrapProgram, type DoorRequest, type RunCall, type RunError } from "./plan";
+import { PLACE_SAID, placeWay, saidUrl } from "./place";
 import { Runner } from "./runner";
-import { AgentTabs } from "./tabs";
+import { AgentTabs, type Placed } from "./tabs";
 
 interface Run {
   id: string;
@@ -124,7 +125,7 @@ export function browserRunsConfirm(shell: Shell): (agent: string, profile: RunPr
     const options = {
       type: "question" as const,
       message: f("desktop.browserRuns.ask", { agent: `@${agent}` }),
-      detail: profile.id === OWN_PROFILE ? f("desktop.browserRuns.detailOwn", { profile: profile.name }) : profile.name ? f("desktop.browserRuns.detailProfile", { profile: profile.name }) : f("desktop.browserRuns.detail"),
+      detail: profile.id === OWN_PROFILE ? f("desktop.browserRuns.detailOwn", { profile: profile.name }) : profile.name ? f("desktop.browserRuns.detailProfilePlaces", { profile: profile.name }) : f("desktop.browserRuns.detailPlaces"),
       buttons: [f("desktop.browserRuns.allow"), f("desktop.browserRuns.deny")],
       defaultId: 1,
       cancelId: 1,
@@ -162,6 +163,10 @@ export class BrowserRuns {
       (c, ms) => this.tabs.fileAsk(c, ms),
       this.keyboard,
       (c) => this.clear(c),
+      (c, text) => {
+        const run = this.runOf(c);
+        if (run) this.log(run, text);
+      },
     );
     this.door = new Door({
       name: "browser",
@@ -194,6 +199,23 @@ export class BrowserRuns {
     return this.tabs.holds(c);
   }
 
+  /** …and works in: what a page there would bring up goes to nobody
+   *  (contextMenu.ts). */
+  works(c: WebContents): boolean {
+    return this.runOf(c)?.state === "working";
+  }
+
+  /** Who a site tab's page at `url` is signed in as, when a run opened the tab
+   *  on that `mafold://` file or app (siteSignIn.ts). */
+  placeFor(c: WebContents, url: string): PlaceSession | null {
+    return this.tabs.placeFor(c, url);
+  }
+
+  /** …and that is what it shows now. */
+  placed(c: WebContents): boolean {
+    return this.tabs.placed(c);
+  }
+
   /** A tab a run's tab opened (a link to a new tab, `window.open`): the
    *  run's too — in the background with the agent's face, in its profile —
    *  rather than the person's (12-20: the-internet's «Click Here» went to the
@@ -208,8 +230,12 @@ export class BrowserRuns {
       return false;
     }
     run.popups += 1;
-    void this.tabs
-      .open(run, url)
+    // A link in a file or app of ours to another is that one, as here; any
+    // other site's is only a link.
+    const way = this.tabs.placed(opener) ? placeWay(url, this.shell.cfg.webOrigin) : null;
+    const place = way?.way === "place" ? this.place(run, way).catch(() => undefined) : Promise.resolve(undefined);
+    void place
+      .then((p) => this.tabs.open(run, p?.url ?? url, undefined, p))
       .then(async (c) => {
         if (!c) {
           this.log(run, `a tab opened ${url}, and the page didn't give it to the run`);
@@ -217,7 +243,7 @@ export class BrowserRuns {
         }
         if (run.ended) return this.tabs.release(c);
         this.adopt(run, c);
-        this.log(run, `tab ${opener.id} opened tab ${c.id}: ${url}`);
+        this.log(run, `tab ${opener.id} opened tab ${c.id}: ${saidUrl(url, this.shell.cfg.webOrigin)}`);
         await landed(c, LOAD_MS);
       })
       .finally(() => {
@@ -272,6 +298,11 @@ export class BrowserRuns {
   /** `browserRuns.row`: the page's answer to a `row`. */
   answerRow(ask: string, row: BrowserRow): void {
     this.tabs.answerRow(ask, row);
+  }
+
+  /** `browserRuns.place`: the page's answer to a `place`. */
+  answerPlace(ask: string, who: PlaceSession | null): void {
+    this.tabs.answerPlace(ask, who);
   }
 
   /** `browserRuns.stop`. */
@@ -375,7 +406,7 @@ export class BrowserRuns {
    *  step). A page that doesn't say in time costs it no more than that. */
   private async sayLeft(run: Run): Promise<void> {
     if (run.ended || !this.live(run).length) return;
-    const row = await this.tabs.row(run, undefined, LEFT_MS);
+    const row = await this.row(run, undefined, LEFT_MS);
     const said = row && leftOpen(row.tabs, run.agent);
     if (said) this.log(run, said);
   }
@@ -472,16 +503,52 @@ export class BrowserRuns {
     }
   }
 
+  /** The tabs open in the app, a place of ours by its `mafold://` address. */
+  private async row(run: Run, close?: string[], ms?: number): Promise<BrowserRow | null> {
+    const row = await this.tabs.row(run, close, ms);
+    return row && { ...row, tabs: row.tabs.map((t) => ({ ...t, url: saidUrl(t.url, this.shell.cfg.webOrigin) })) };
+  }
+
+  /** Where `raw` goes: a site's address as it is, a place's to its page. */
+  private async way(run: Run, raw: string): Promise<{ url: string; place?: Placed }> {
+    const way = placeWay(raw, this.shell.cfg.webOrigin);
+    if (way?.way === "no") throw new RunCallError("refused", way.why);
+    if (way?.way === "place") {
+      const place = await this.place(run, way);
+      return { url: place.url, place };
+    }
+    const url = way?.url ?? raw;
+    if (decideSiteNavigation(url) !== "allow") throw new RunCallError("refused", `a tab doesn't go to ${raw}`);
+    return { url };
+  }
+
+  /** A place as the run opens it: the person's, so not in a profile of the
+   *  agent's own, which is nobody's. */
+  private async place(run: Run, way: { address: string; url: string }): Promise<Placed> {
+    if (this.shell.browserProfiles?.agentsOwn(run.profile)) throw new RunCallError("refused", "a profile of your own isn't signed in to Mafold: open a mafold:// address in your owner's, --profile default");
+    const who = await this.tabs.askPlace(run, way.address);
+    if (!who) throw new RunCallError("refused", "the app's page doesn't open mafold:// addresses for an agent: it is older than this, or signed out");
+    return { url: way.url, who };
+  }
+
+  /** Until a place's page has drawn it. One that can't throws. */
+  private async drawn(c: WebContents): Promise<void> {
+    const said = PLACE_SAID[await this.page.placeSaid(c, LOAD_MS)];
+    if (said) throw new RunCallError(said.code, said.why);
+    await this.page.placeDrawn(c);
+  }
+
   /** A tab an earlier run of this agent's left, the run's again — or one the
    *  run has already, as it is (12-23: a program that took the tab it was
    *  working in from the row heard «a run has that tab now», of itself). */
   private async resume(run: Run, id: string): Promise<number> {
-    const t = (await this.tabs.row(run))?.tabs.find((x) => x.id === id);
+    const t = (await this.row(run))?.tabs.find((x) => x.id === id);
     if (!t) throw new RunCallError("closed", `no tab open is called "${id}": browser.row() says which are`);
     if (t.by !== run.agent) throw new RunCallError("refused", "that tab isn't one you opened: open its address in a tab of your own with browser.open(url)");
     if (!t.busy && this.live(run).length >= MAX_TABS) throw new RunCallError("tabs", `a run has ${MAX_TABS} tabs at most`);
     // In a run now: the page knows which, and answers only for its own.
-    const c = await this.tabs.resume(run, id);
+    const { place } = placeWay(t.url, this.shell.cfg.webOrigin)?.way === "place" ? await this.way(run, t.url) : {};
+    const c = await this.tabs.resume(run, id, place);
     if (c && run.tabs.has(c)) return c.id;
     if (!c && t.busy) throw new RunCallError("refused", "another run of yours has that tab now: wait for it to end, or browser.open(url) a tab of your own");
     if (!c) throw new RunCallError("tab", `that tab can't be taken back (it is in another profile, or your owner has loaded it again since): browser.open(${JSON.stringify(t.url)}) opens its page again`);
@@ -491,10 +558,18 @@ export class BrowserRuns {
     }
     this.adopt(run, c);
     await landed(c, LOAD_MS);
+    if (place) await this.drawn(c);
     return c.id;
   }
 
+  /** What a call answers, a place of ours by its `mafold://` address. */
   private async perform(run: Run, call: RunCall): Promise<unknown> {
+    const value = await this.act(run, call);
+    const o = value as { url?: unknown } | null | undefined;
+    return o && typeof o === "object" && typeof o.url === "string" ? { ...o, url: saidUrl(o.url, this.shell.cfg.webOrigin) } : value;
+  }
+
+  private async act(run: Run, call: RunCall): Promise<unknown> {
     if (call.op === "ask") {
       run.gate.shut();
       this.set(run, "needs-you", call.why);
@@ -506,14 +581,14 @@ export class BrowserRuns {
     await run.gate.pass();
     if (run.ended) throw new RunCallError("ended");
     if (call.op === "row") {
-      const row = await this.tabs.row(run, call.close);
+      const row = await this.row(run, call.close);
       if (!row) throw new RunCallError("tab", "the page didn't say which tabs are open: the app's page may be older than this");
       return row;
     }
     if (call.op === "open") {
       if (this.live(run).length >= MAX_TABS) throw new RunCallError("tabs", `a run has ${MAX_TABS} tabs at most`);
-      if (decideSiteNavigation(call.url) !== "allow") throw new RunCallError("refused", `a tab doesn't go to ${call.url}`);
-      const c = await this.tabs.open(run, call.url, call.stack);
+      const { url, place } = await this.way(run, call.url);
+      const c = await this.tabs.open(run, url, call.stack, place);
       if (!c) throw new RunCallError("tab", "the page didn't open a tab: the tab row may be full (40 sites at most), browser.row() says what is open and browser.close() makes room");
       if (run.ended) {
         this.tabs.release(c);
@@ -521,14 +596,29 @@ export class BrowserRuns {
       }
       this.adopt(run, c);
       await landed(c, LOAD_MS);
+      if (place) {
+        try {
+          await this.drawn(c);
+        } catch (err) {
+          // The program has no name for this tab: it goes with the call.
+          this.closeTab(run, c);
+          throw err;
+        }
+      }
       return c.id;
     }
     if (call.op === "resume") return this.resume(run, call.id);
     const c = this.live(run).find((t) => t.id === call.tab);
     if (!c) throw new RunCallError("closed", "that tab is gone");
     switch (call.op) {
-      case "goto":
-        return this.page.goto(c, call.url);
+      case "goto": {
+        const { url, place } = await this.way(run, call.url);
+        if (place) this.tabs.place(c, place);
+        const at = await this.page.goto(c, url);
+        if (!place) return at;
+        await this.drawn(c);
+        return { url: at.url, title: c.getTitle() };
+      }
       case "look":
         return this.page.look(c);
       case "read":
@@ -537,6 +627,8 @@ export class BrowserRuns {
         return this.page.click(c, call.target);
       case "fill":
         return this.page.fill(c, call.target, call.text);
+      case "select":
+        return this.page.select(c, call.target, call.option);
       case "upload": {
         const files = pickFiles(run.files, call.files);
         await readable(files);
@@ -560,10 +652,14 @@ export class BrowserRuns {
         return { name, w: s.w, h: s.h };
       }
       case "close":
-        run.tabs.delete(c);
-        this.tabs.close(run.id, c);
-        this.tell(run);
+        this.closeTab(run, c);
         return null;
     }
+  }
+
+  private closeTab(run: Run, c: WebContents): void {
+    run.tabs.delete(c);
+    this.tabs.close(run.id, c);
+    this.tell(run);
   }
 }
