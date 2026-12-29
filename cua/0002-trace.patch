@@ -1,0 +1,149 @@
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/ax/bindings.rs b/libs/cua-driver/rust/crates/platform-macos/src/ax/bindings.rs
+index e8df1b0..e279a75 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/ax/bindings.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/ax/bindings.rs
+@@ -620,6 +620,7 @@ pub fn raise_focused_window_of_pid_if(
+ const OWN_WINDOW_RAISE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+ 
+ fn raise_focused_window_of_pid_here(pid: i32, proceed: &dyn Fn() -> bool) -> bool {
++    crate::desktop_change::trace(format!("ACT raise_focused_window {pid}"));
+     unsafe {
+         let app = AXUIElementCreateApplication(pid);
+         if app.is_null() {
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/desktop_change.rs b/libs/cua-driver/rust/crates/platform-macos/src/desktop_change.rs
+index 805f368..ddbee21 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/desktop_change.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/desktop_change.rs
+@@ -39,6 +39,13 @@ const AFTER: Duration = Duration::from_millis(2500);
+ /// Displays come and go (the agent's own among them).
+ const DISPLAYS_EVERY: Duration = Duration::from_millis(500);
+ 
++pub(crate) fn trace(what: String) {
++    let ms = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |d| d.as_millis());
++    eprintln!("TRACE {ms} {what}");
++}
++
+ static WATCHED: Mutex<Watched> = Mutex::new(Watched {
+     order: Order::new(),
+     displays: Vec::new(),
+@@ -68,7 +75,13 @@ impl Watched {
+         // shows as a Space change without one, which is the person's too.
+         let front = skylight::front_process_pid();
+         let spaces = skylight::current_spaces(&self.displays);
+-        if self.order.read(now, front, spaces) {
++        let was = (self.order.front, self.order.spaces.clone());
++        let read = format!("front {front:?} spaces {spaces:?}");
++        let person = self.order.read(now, front, spaces);
++        if was != (self.order.front, self.order.spaces.clone()) {
++            trace(format!("SEEN {read} person={person}"));
++        }
++        if person {
+             self.person_moved = Some(now);
+             tracing::debug!("the person moved to another desktop");
+         }
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs b/libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs
+index 3f60d1d..9ac9295 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs
+@@ -460,7 +460,9 @@ impl Dispatcher {
+                         flags.came_forward.store(true, Ordering::SeqCst);
+                     }
+                 }
+-                matched && may_undo(&e.watch)
++                let undo = matched && may_undo(&e.watch);
++                crate::desktop_change::trace(format!("ENTRY {} target {:?} restore_to {} matched {matched} undo {undo}", e.origin, e.target_pid, e.restore_to));
++                undo
+             })
+             .map(|e| (e.restore_to, e.observed.clone()))
+             .collect()
+@@ -648,6 +650,7 @@ fn handle_activation(dispatcher: &Arc<Dispatcher>, note: &objc2_foundation::NSNo
+             id: 0,
+         }),
+     );
++    crate::desktop_change::trace(format!("NOTICE activated {activated_pid}"));
+     note_activation(activated_pid);
+     crate::desktop_change::note_front_changed();
+     dispatch_matches(
+@@ -683,6 +686,7 @@ pub fn restores() -> u64 {
+ }
+ 
+ fn restore_focus(pid: i32) -> bool {
++    crate::desktop_change::trace(format!("ACT restore_focus {pid}"));
+     RESTORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+     unsafe {
+         NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs b/libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs
+index ded7d61..9cdbf35 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs
+@@ -1256,6 +1256,7 @@ pub fn activate_without_raise_with(
+     target_wid: u32,
+     defocus_front: bool,
+ ) -> bool {
++    crate::desktop_change::trace(format!("ACT activate_without_raise {target_pid}"));
+     crate::focus_arbiter::end_detached();
+     let post_fn = match post_event_record_to_fn() {
+         Some(f) => f,
+@@ -1331,6 +1332,7 @@ pub fn restore_focus_after_without_raise(
+     target_pid: pid_t,
+     target_wid: u32,
+ ) -> bool {
++    crate::desktop_change::trace(format!("ACT restore_focus_after_without_raise {previous_pid}"));
+     let Some(post_fn) = post_event_record_to_fn() else {
+         return false;
+     };
+@@ -1503,6 +1505,7 @@ pub fn front_process_matches(target_pid: libc::pid_t, target_wid: u32) -> Option
+ /// Returns `true` only when the target PSN resolved and WindowServer accepted
+ /// `SLPSSetFrontProcessWithOptions`.
+ pub fn set_front_process_persistently(target_pid: libc::pid_t, target_wid: u32) -> bool {
++    crate::desktop_change::trace(format!("ACT set_front_process {target_pid}"));
+     crate::focus_arbiter::note_intentional();
+     let Some(set_front) = set_front_process_fn() else {
+         return false;
+@@ -1549,6 +1552,7 @@ pub fn return_key_to(pid: libc::pid_t, wid: u32) -> bool {
+ }
+ 
+ fn exact_window_key(target_pid: libc::pid_t, target_wid: u32) -> bool {
++    crate::desktop_change::trace(format!("ACT exact_window_key {target_pid}"));
+     let Some(set_front) = set_front_process_fn() else {
+         return false;
+     };
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs b/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
+index 412f6d6..231532d 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
+@@ -114,10 +114,12 @@ pub fn restore_order_now(target: i32, front: i32, watch: &UndoWatch) -> bool {
+ /// if that fails, re-activate the user's app with all its windows, which is a
+ /// request the system may ignore and, when honoured, re-activates the app.
+ fn put_front_window_back(front: i32) -> bool {
++    crate::desktop_change::trace(format!("ACT put_front_window_back {front}"));
+     crate::ax::bindings::raise_focused_window_of_pid(front) || activate_with_all_windows(front)
+ }
+ 
+ fn activate_with_all_windows(front: i32) -> bool {
++    crate::desktop_change::trace(format!("ACT activate_with_all_windows {front}"));
+     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+     unsafe {
+         NSRunningApplication::runningApplicationWithProcessIdentifier(front).is_some_and(|app| {
+@@ -240,6 +242,7 @@ fn revert_self_activation(target: i32, front: i32, watch: &UndoWatch) -> bool {
+         return false;
+     }
+     let started = Instant::now();
++    crate::desktop_change::trace(format!("ACT revert_self_activation of {target} to {front}"));
+     // Make the user's key window frontmost and key again, the way the
+     // foreground tools front an exact window (a user-generated front request
+     // plus the make-key records). `NSRunningApplication.activate` from the
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs b/libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs
+index 25d3cdf..7ef4ec2 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/tools/press_key.rs
+@@ -649,6 +649,7 @@ impl Tool for PressKeyTool {
+         // so any reflex activations it triggers are caught by both the
+         // wildcard snapshot suppressor and the targeted FocusGuard lease.
+         let prior_front = apps::frontmost_pid();
++        crate::desktop_change::trace(format!("PRESS {pid} prior_front {prior_front:?} windowserver {:?}", crate::input::skylight::front_process_pid()));
+         let snapshot = WindowChangeDetector::snapshot(prior_front);
+         let prompt = PromptInput::from_args(&args);
+ 
