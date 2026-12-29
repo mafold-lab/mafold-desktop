@@ -1,0 +1,132 @@
+# Our build of the driver computer runs work through (Cua Driver, MIT,
+# https://github.com/trycua/cua): the release named in SOURCE plus cua/*.patch.
+# Runs in the PUBLIC repo mafold-lab/mafold-desktop, like release.yml (GitHub's
+# Macs), and only when asked:
+#
+#   branch cua-build/<anything>   build and check
+#   tag    cua-driver-v<version>  the same, then a GitHub release with the two
+#                                 archives cua.lock.json pins by sha256
+#
+# <version> is <SOURCE's>-mafold.<n>. The archives are laid out as upstream's,
+# unsigned: the app signs the program as its own (scripts/fetch-cua.mjs).
+name: cua driver
+
+on:
+  push:
+    branches: ["cua-build/**"]
+    tags: ["cua-driver-v*"]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE: cua-driver-rs-v0.85.0
+  SOURCE_SHA: 202c54051f97dd5f1533a4377aa9bb3860662232
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, target: aarch64-apple-darwin }
+          - { arch: x86_64, target: x86_64-apple-darwin }
+    # Its Swift bridge needs the macOS 26 SDK.
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: trycua/cua
+          ref: ${{ env.SOURCE_SHA }}
+          path: src
+          persist-credentials: false
+      - name: Our patches
+        run: |
+          set -euo pipefail
+          for p in cua/*.patch; do git -C src apply --verbose "$PWD/$p"; done
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/libs/cua-driver/rust/target
+          key: cua-${{ env.SOURCE }}-${{ matrix.arch }}-${{ hashFiles('cua/*.patch') }}
+          restore-keys: cua-${{ env.SOURCE }}-${{ matrix.arch }}-
+      - name: Build
+        working-directory: src/libs/cua-driver/rust
+        run: |
+          set -euo pipefail
+          rustup target add ${{ matrix.target }}
+          CUA_DRIVER_GIT_SHA="$SOURCE_SHA" cargo build --locked -p cua-driver --release --target ${{ matrix.target }}
+      - name: Archive
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#cua-driver-v}"; [ "$GITHUB_REF_TYPE" = tag ] || V="${SOURCE#cua-driver-rs-v}-branch"
+          N="cua-driver-rs-$V-darwin-${{ matrix.arch }}-cli"; R=src/libs/cua-driver
+          mkdir -p "$N/CuaDriver.app/Contents/MacOS"
+          cp "$R/rust/target/${{ matrix.target }}/release/cua-driver" "$N/CuaDriver.app/Contents/MacOS/"
+          [ "$(lipo -archs "$N/CuaDriver.app/Contents/MacOS/cua-driver")" = "${{ matrix.arch }}" ]
+          cp src/LICENSE* "$N/LICENSE"; cp "$R/rust/THIRD_PARTY_NOTICES.md" "$N/"; mkdir "$N/patches"; cp cua/*.patch "$N/patches/"
+          tar czf "$N.tar.gz" "$N"; shasum -a 256 "$N.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with: { name: "driver-${{ matrix.arch }}", path: "*.tar.gz", if-no-files-found: error }
+
+  # The patched parts' own tests.
+  units:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: trycua/cua, ref: "${{ env.SOURCE_SHA }}", path: src, persist-credentials: false }
+      - run: for p in cua/*.patch; do git -C src apply "$PWD/$p"; done
+      - working-directory: src/libs/cua-driver/rust
+        run: cargo test --locked -p platform-macos --lib -- desktop_change focus_arbiter focus_steal key_focus_guard window_change_detector
+
+  # What the patch is for, on a real desktop. Upstream's own build goes first
+  # and is only reported: it says the check still sees the fault.
+  works:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [upstream, ours]
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: driver-arm64 }
+      - name: Swipe between desktops while the agent works
+        run: |
+          set -euo pipefail
+          MODE=
+          if [ "${{ matrix.driver }}" = upstream ]; then
+            rm -f ./*.tar.gz; MODE=report
+            curl -fsSLO "https://github.com/trycua/cua/releases/download/$SOURCE/cua-driver-rs-${SOURCE#cua-driver-rs-v}-darwin-arm64-cli.tar.gz"
+          fi
+          mkdir d; tar xzf ./*.tar.gz -C d --strip-components 1
+          cp d/CuaDriver.app/Contents/MacOS/cua-driver cua-driver; codesign --force --sign - cua-driver
+          swiftc -O cua/check-desktop-change.swift -o rig
+          node cua/check-desktop-change.mjs "$PWD/cua-driver" "$PWD/rig" $MODE
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [build, units, works]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "driver-*", merge-multiple: true }
+      - run: |
+          sha256sum ./*.tar.gz
+          gh release create "$GITHUB_REF_NAME" ./*.tar.gz --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
+            --title "Cua Driver ${GITHUB_REF_NAME#cua-driver-v}" \
+            --notes "Cua Driver ($SOURCE, MIT, https://github.com/trycua/cua) with the patches in cua/ of this repo. Used by the Mafold desktop app."
+        env:
+          GH_TOKEN: ${{ github.token }}

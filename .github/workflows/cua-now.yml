@@ -1,0 +1,13 @@
+name: cua driver, upstream now
+on: { push: { branches: ["cua-build/**"] } }
+jobs:
+  upstream:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-darwin-arm64-cli.tar.gz | tar xz --strip-components 1
+          cp CuaDriver.app/Contents/MacOS/cua-driver cua-driver; codesign --force --sign - cua-driver
+          swiftc -O cua/check-desktop-change.swift -o rig
+          node cua/check-desktop-change.mjs "$PWD/cua-driver" "$PWD/rig" move
