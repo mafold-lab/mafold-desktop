@@ -1,9 +1,9 @@
 diff --git a/libs/cua-driver/rust/crates/platform-macos/src/desktop_change.rs b/libs/cua-driver/rust/crates/platform-macos/src/desktop_change.rs
 new file mode 100644
-index 0000000..22876b0
+index 0000000..805f368
 --- /dev/null
 +++ b/libs/cua-driver/rust/crates/platform-macos/src/desktop_change.rs
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,288 @@
 +// SPDX-License-Identifier: MIT
 +// Copyright (c) 2026 Cua AI, Inc.
 +
@@ -17,9 +17,10 @@ index 0000000..22876b0
 +//! WindowServer changes the two in a different order. A swipe (or ctrl+arrow,
 +//! or a desktop picked in Mission Control) changes the display's Space and
 +//! the front app at the same moment. An app that comes forward itself is in
-+//! front first, and the Dock slides to its desktop about 0.4 s later. Both
-+//! are read here straight from WindowServer: `NSWorkspace` tells the daemon
-+//! about a second late, when the order is gone.
++//! front first, and the Dock slides to its desktop about 0.4 s later. A
++//! thread reads both from WindowServer all the time. The notice of the new
++//! front app often reaches the daemon before the thread's next reading, so
++//! [`person_moved_since`] takes one of its own before it says no.
 +
 +use std::sync::{Mutex, Once};
 +use std::time::{Duration, Instant};
@@ -33,21 +34,82 @@ index 0000000..22876b0
 +const TOGETHER: Duration = Duration::from_millis(120);
 +/// A Space change this long after a front app belongs to that app.
 +const FOLLOWS: Duration = Duration::from_millis(1200);
-+/// How late an activation can reach the daemon, so also how long an action
-+/// that starts after the swipe may still hear of it.
-+const LATE: Duration = Duration::from_millis(2500);
++/// A Space change that comes with the front app has shown by then. An app
++/// that came forward itself is put back this much later.
++const SETTLED: Duration = Duration::from_millis(40);
++/// How closely it is read until then.
++const CLOSELY: Duration = Duration::from_millis(4);
++/// An action that starts this shortly after a swipe leaves the front app
++/// alone too.
++const AFTER: Duration = Duration::from_millis(2500);
 +/// Displays come and go (the agent's own among them).
 +const DISPLAYS_EVERY: Duration = Duration::from_millis(500);
 +
-+static PERSON_MOVED: Mutex<Option<Instant>> = Mutex::new(None);
++static WATCHED: Mutex<Watched> = Mutex::new(Watched {
++    order: Order::new(),
++    displays: Vec::new(),
++    listed: None,
++    person_moved: None,
++});
 +
-+/// Whether the person has gone to another desktop since `armed`, or so
-+/// shortly before it that the news may still be on its way.
-+pub(crate) fn person_moved_since(armed: Instant) -> bool {
-+    let moved = *PERSON_MOVED
++struct Watched {
++    order: Order,
++    displays: Vec<String>,
++    listed: Option<Instant>,
++    /// When the person last went to another desktop.
++    person_moved: Option<Instant>,
++}
++
++impl Watched {
++    fn read(&mut self) {
++        let now = Instant::now();
++        if self
++            .listed
++            .is_none_or(|at| now.duration_since(at) >= DISPLAYS_EVERY)
++        {
++            self.displays = crate::virtual_display::person_display_uuids();
++            self.listed = Some(now);
++        }
++        // The front app first: a swipe landing between the two reads then
++        // shows as a Space change without one, which is the person's too.
++        let front = skylight::front_process_pid();
++        let spaces = skylight::current_spaces(&self.displays);
++        if self.order.read(now, front, spaces) {
++            self.person_moved = Some(now);
++            tracing::debug!("the person moved to another desktop");
++        }
++    }
++}
++
++fn watched() -> std::sync::MutexGuard<'static, Watched> {
++    WATCHED
 +        .lock()
-+        .unwrap_or_else(std::sync::PoisonError::into_inner);
-+    moved.is_some_and(|at| at + LATE > armed)
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++}
++
++/// An app came to the front, says its notice, which can be ahead of what
++/// WindowServer answers.
++pub(crate) fn note_front_changed() {
++    watched().order.noticed = Some(Instant::now());
++}
++
++/// Whether the person has gone to another desktop since `armed`, or shortly
++/// before it. Asked about an app that has just come to the front, it waits
++/// until that app has been there for [`SETTLED`] before it says no.
++pub(crate) fn person_moved_since(armed: Instant) -> bool {
++    loop {
++        {
++            let mut watched = watched();
++            watched.read();
++            if watched.person_moved.is_some_and(|at| at + AFTER > armed) {
++                return true;
++            }
++            if watched.order.settled(Instant::now()) {
++                return false;
++            }
++        }
++        std::thread::sleep(CLOSELY);
++    }
 +}
 +
 +/// Watch from now on, for as long as the process lives.
@@ -64,38 +126,40 @@ index 0000000..22876b0
 +}
 +
 +fn watch() {
-+    let mut order = Order::default();
-+    let mut displays = Vec::new();
-+    let mut listed: Option<Instant> = None;
 +    loop {
-+        let now = Instant::now();
-+        if listed.is_none_or(|at| now.duration_since(at) >= DISPLAYS_EVERY) {
-+            displays = crate::virtual_display::person_display_uuids();
-+            listed = Some(now);
-+        }
-+        // The front app first: a swipe landing between the two reads then
-+        // shows as a Space change without one, which is the person's too.
-+        let front = skylight::front_process_pid();
-+        let spaces = skylight::current_spaces(&displays);
-+        if order.read(now, front, spaces) {
-+            *PERSON_MOVED
-+                .lock()
-+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
-+            tracing::debug!("the person moved to another desktop");
-+        }
++        watched().read();
 +        std::thread::sleep(POLL);
 +    }
 +}
 +
 +/// What was read last, and since when the front app is in front.
-+#[derive(Default)]
 +struct Order {
 +    front: Option<i32>,
 +    front_changed: Option<Instant>,
++    /// When a notice last said another app is in front.
++    noticed: Option<Instant>,
 +    spaces: Vec<(String, u64)>,
 +}
 +
 +impl Order {
++    const fn new() -> Self {
++        Self {
++            front: None,
++            front_changed: None,
++            noticed: None,
++            spaces: Vec::new(),
++        }
++    }
++
++    /// Whether the front app has been there long enough for a Space change
++    /// that belongs to it to have shown.
++    fn settled(&self, now: Instant) -> bool {
++        [self.front_changed, self.noticed]
++            .into_iter()
++            .flatten()
++            .all(|at| now.duration_since(at) >= SETTLED)
++    }
++
 +    /// Take one reading; true when it shows the person moving to another
 +    /// desktop.
 +    fn read(&mut self, now: Instant, front: Option<i32>, spaces: Vec<(String, u64)>) -> bool {
@@ -141,7 +205,7 @@ index 0000000..22876b0
 +    /// is said to have moved.
 +    fn moves(readings: &[(u64, i32, u64)]) -> Vec<u64> {
 +        let start = Instant::now();
-+        let mut order = Order::default();
++        let mut order = Order::new();
 +        readings
 +            .iter()
 +            .filter(|(ms, front, space)| {
@@ -166,6 +230,22 @@ index 0000000..22876b0
 +        );
 +        // To a desktop the same app is in front on.
 +        assert_eq!(moves(&[(0, DESK, 1), (960, DESK, 9)]), [960]);
++    }
++
++    #[test]
++    fn a_new_front_app_is_given_a_moment() {
++        let start = Instant::now();
++        let mut order = Order::new();
++        assert!(order.settled(start));
++        order.read(start, Some(DESK), on(1));
++        assert!(order.settled(start));
++        order.read(start + Duration::from_millis(500), Some(OTHER), on(1));
++        assert!(!order.settled(start + Duration::from_millis(503)));
++        assert!(order.settled(start + Duration::from_millis(540)));
++        // Also when only its notice is here yet.
++        order.noticed = Some(start + Duration::from_millis(900));
++        assert!(!order.settled(start + Duration::from_millis(903)));
++        assert!(order.settled(start + Duration::from_millis(940)));
 +    }
 +
 +    #[test]
@@ -195,7 +275,7 @@ index 0000000..22876b0
 +    fn nothing_moves_when_only_the_front_app_or_the_displays_change() {
 +        assert!(moves(&[(0, DESK, 1), (500, OTHER, 1), (900, DESK, 1)]).is_empty());
 +        let start = Instant::now();
-+        let mut order = Order::default();
++        let mut order = Order::new();
 +        assert!(!order.read(start, Some(DESK), on(1)));
 +        let both = vec![("main".to_owned(), 1), ("second".to_owned(), 5)];
 +        assert!(!order.read(start + POLL, Some(DESK), both));
@@ -206,7 +286,7 @@ index 0000000..22876b0
 +    #[test]
 +    fn the_second_displays_desktop_counts_as_well() {
 +        let start = Instant::now();
-+        let mut order = Order::default();
++        let mut order = Order::new();
 +        let at = |second| vec![("main".to_owned(), 1), ("second".to_owned(), second)];
 +        assert!(!order.read(start, Some(DESK), at(5)));
 +        assert!(order.read(start + Duration::from_secs(2), Some(OTHER), at(6)));
@@ -264,7 +344,7 @@ index 69aa469..4bbfeac 100644
  
      fn decide_with(
 diff --git a/libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs b/libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs
-index 672083f..09daea2 100644
+index 672083f..3f60d1d 100644
 --- a/libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs
 +++ b/libs/cua-driver/rust/crates/platform-macos/src/focus_steal.rs
 @@ -143,6 +143,7 @@ impl FocusStealPreventer {
@@ -275,6 +355,14 @@ index 672083f..09daea2 100644
                  Arc::new(FocusStealPreventer { dispatcher })
              })
              .clone()
+@@ -648,6 +649,7 @@ fn handle_activation(dispatcher: &Arc<Dispatcher>, note: &objc2_foundation::NSNo
+         }),
+     );
+     note_activation(activated_pid);
++    crate::desktop_change::note_front_changed();
+     dispatch_matches(
+         dispatcher,
+         activated_pid,
 diff --git a/libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs b/libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs
 index bf523f2..ded7d61 100644
 --- a/libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs
@@ -308,23 +396,6 @@ index bf523f2..ded7d61 100644
  /// A consistent WindowServer connection and active-Space snapshot for one
  /// enumeration. Space membership must be queried one window at a time:
  /// `SLSCopySpacesForWindows` returns the set union for its input window list,
-diff --git a/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs b/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
-index 412f6d6..1304e0f 100644
---- a/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
-+++ b/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
-@@ -194,7 +194,11 @@ pub fn undone() -> Undone {
- }
- 
- fn restore_front_if_raised(target: i32, front: i32) -> bool {
--    if crate::apps::frontmost_pid() != Some(front) || !target_above_front(target, front) {
-+    // WindowServer's own answer: for about a second after the person swiped to
-+    // another desktop, `NSWorkspace` still names the app they left, and raising
-+    // that one slides their screen back to it.
-+    let in_front = skylight::front_process_pid().or_else(crate::apps::frontmost_pid);
-+    if in_front != Some(front) || !target_above_front(target, front) {
-         return false;
-     }
-     let restored = put_front_window_back(front);
 diff --git a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
 index 97f7dfa..3a5204c 100644
 --- a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs

@@ -31,8 +31,9 @@ jobs:
         include:
           - { arch: arm64, target: aarch64-apple-darwin }
           - { arch: x86_64, target: x86_64-apple-darwin }
-    # Its Swift bridge needs the macOS 26 SDK.
-    runs-on: macos-26
+    # Its Swift bridge needs the macOS 26 SDK. On GitHub's Intel Macs: its Apple
+    # silicon ones are often all taken, and only the check below needs one.
+    runs-on: macos-26-intel
     timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -77,8 +78,8 @@ jobs:
 
   # The patched parts' own tests.
   units:
-    runs-on: macos-26
-    timeout-minutes: 40
+    runs-on: macos-26-intel
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -88,27 +89,31 @@ jobs:
         run: cargo test --locked -p platform-macos --lib -- desktop_change focus_arbiter focus_steal key_focus_guard window_change_detector
 
   # What the patch is for, on a real desktop. Upstream's own build goes first
-  # and is only reported: it says the check still sees the fault.
+  # and is only reported: it says the check still sees the fault. (Not on
+  # macos-26-intel: no made swipe moves its desktop.)
   works:
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        driver: [upstream, ours]
         part: [swipes, steals]
-    runs-on: macos-26
+        on:
+          - { driver: ours, os: macos-26, arch: arm64 }
+          - { driver: ours, os: macos-15-intel, arch: x86_64 }
+          - { driver: upstream, os: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.on.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: driver-arm64 }
+        with: { name: "driver-${{ matrix.on.arch }}" }
       - name: Swipe between desktops while the agent works
         run: |
           set -euo pipefail
           MODE=
-          if [ "${{ matrix.driver }}" = upstream ]; then
+          if [ "${{ matrix.on.driver }}" = upstream ]; then
             rm -f ./*.tar.gz; MODE=report
-            curl -fsSLO "https://github.com/trycua/cua/releases/download/$SOURCE/cua-driver-rs-${SOURCE#cua-driver-rs-v}-darwin-arm64-cli.tar.gz"
+            curl -fsSLO "https://github.com/trycua/cua/releases/download/$SOURCE/cua-driver-rs-${SOURCE#cua-driver-rs-v}-darwin-${{ matrix.on.arch }}-cli.tar.gz"
           fi
           mkdir d; tar xzf ./*.tar.gz -C d --strip-components 1
           cp d/CuaDriver.app/Contents/MacOS/cua-driver cua-driver; codesign --force --sign - cua-driver
