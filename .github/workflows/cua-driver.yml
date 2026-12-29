@@ -95,6 +95,7 @@ jobs:
       fail-fast: false
       matrix:
         driver: [upstream, ours]
+        part: [swipes, steals]
     runs-on: macos-26
     timeout-minutes: 15
     steps:
@@ -112,7 +113,7 @@ jobs:
           mkdir d; tar xzf ./*.tar.gz -C d --strip-components 1
           cp d/CuaDriver.app/Contents/MacOS/cua-driver cua-driver; codesign --force --sign - cua-driver
           swiftc -O cua/check-desktop-change.swift -o rig
-          node cua/check-desktop-change.mjs "$PWD/cua-driver" "$PWD/rig" $MODE
+          node cua/check-desktop-change.mjs "$PWD/cua-driver" "$PWD/rig" ${{ matrix.part }} $MODE
 
   publish:
     if: github.ref_type == 'tag'

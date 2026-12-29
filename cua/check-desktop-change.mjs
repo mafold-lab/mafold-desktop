@@ -1,7 +1,8 @@
 // The driver leaves the person where they swiped to, and still puts their app
 // back when the agent's app comes forward by itself. On a Mac nobody sits at:
 // it swipes and adds a desktop.
-//   node check-desktop-change.mjs <cua-driver> <rig> [report]   ("report": say, don't fail)
+//   node check-desktop-change.mjs <cua-driver> <rig> swipes|steals [report]
+// (<rig>: check-desktop-change.swift, built. "report": say it, don't fail.)
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { connect } from "node:net";
@@ -9,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const [exe, rigExe, mode] = process.argv.slice(2);
+const [exe, rigExe, part, mode] = process.argv.slice(2);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const rig = spawn(rigExe, ["serve"], { stdio: ["pipe", "pipe", "inherit"] });
 const seen = [];
@@ -49,8 +50,9 @@ const story = (from) => seen.slice(from).map((o) => `${o.t - t0}ms ${o.space ===
 let t0 = 0;
 const bad = [];
 
-// 1. The person swipes while the agent presses a key again and again.
 let working = true;
+if (part === "swipes") {
+// 1. The person swipes while the agent presses a key again and again.
 const work = (async () => { while (working) { await press(agents, "j"); await wait(300); } })();
 await wait(1500);
 let pulled = 0;
@@ -67,6 +69,9 @@ working = false; await work;
 console.log(`→ pulled back ${pulled} of 8; keys the agent's app got: ${agents.keys.replace(/\s/g, "").length}`);
 if (pulled) bad.push(`pulled back after ${pulled} of 8 swipes`);
 
+}
+
+if (part === "steals") {
 // 2 and 3. The agent's app comes forward by itself: put the person's back,
 // also when its window is on another desktop (macOS slides there first).
 for (const [what, p] of [["same desktop", agents], ["another desktop", other]]) {
@@ -83,13 +88,16 @@ for (const [what, p] of [["same desktop", agents], ["another desktop", other]]) 
   if (kept < 3) bad.push(`${what}: put back only ${kept} of 3`);
 }
 
+}
+
+if (part === "swipes") {
 // 4. ⌘Tab while the agent works.
 working = true; const work2 = (async () => { while (working) { await press(agents, "j"); await wait(300); } })();
 let tabs = 0;
 for (let i = 0; i < 4; i++) { const from = seen.length, was = last().front; t0 = (await ask("cmdtab")).t; await wait(3000); const ok = last().front !== was; if (ok) tabs++; console.log(`cmd-tab ${i + 1}: ${ok ? "stayed" : "NOT THERE"} | ${story(from)}`); }
 working = false; await work2; console.log(`→ cmd-tab held ${tabs} of 4`);
 
-if (mode === "move") { const w = await ask(`windows ${agents.pid}`); console.log("move another app's window to desktop 2:", JSON.stringify(w), JSON.stringify(await ask(`move ${w.windows[0]} ${two}`))); }
+}
 for (const p of apps) p.kill(); driver.kill("SIGKILL"); rig.kill();
-console.log(bad.length ? `✗ ${bad.join("; ")}` : "✓ the person stays where they swiped to; an app that comes forward by itself is put back");
-process.exit(bad.length && mode !== "report" && mode !== "move" ? 1 : 0);
+console.log(bad.length ? `✗ ${bad.join("; ")}` : part === "swipes" ? "✓ the person stays where they swiped to" : "✓ an app that comes forward by itself is put back");
+process.exit(bad.length && mode !== "report" ? 1 : 0);

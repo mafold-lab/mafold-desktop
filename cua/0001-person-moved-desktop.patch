@@ -308,6 +308,23 @@ index bf523f2..ded7d61 100644
  /// A consistent WindowServer connection and active-Space snapshot for one
  /// enumeration. Space membership must be queried one window at a time:
  /// `SLSCopySpacesForWindows` returns the set union for its input window list,
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs b/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
+index 412f6d6..1304e0f 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/key_focus_guard.rs
+@@ -194,7 +194,11 @@ pub fn undone() -> Undone {
+ }
+ 
+ fn restore_front_if_raised(target: i32, front: i32) -> bool {
+-    if crate::apps::frontmost_pid() != Some(front) || !target_above_front(target, front) {
++    // WindowServer's own answer: for about a second after the person swiped to
++    // another desktop, `NSWorkspace` still names the app they left, and raising
++    // that one slides their screen back to it.
++    let in_front = skylight::front_process_pid().or_else(crate::apps::frontmost_pid);
++    if in_front != Some(front) || !target_above_front(target, front) {
+         return false;
+     }
+     let restored = put_front_window_back(front);
 diff --git a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs b/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
 index 97f7dfa..3a5204c 100644
 --- a/libs/cua-driver/rust/crates/platform-macos/src/lib.rs
