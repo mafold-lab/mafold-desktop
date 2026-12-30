@@ -74,7 +74,7 @@ describe("the agent's screen", () => {
   it("takes the windows somebody could see, once, and puts each back", async () => {
     const d = driver();
     const s = await AgentScreen.ownOne(d);
-    expect(d.calls[0]).toMatchObject({ name: "[1] Used by Mafold", action: "create" });
+    expect(d.calls[0]).toMatchObject({ name: "Mafold", action: "create" });
     expect(await s.gather(d, [win(1, 10), win(2, 20, { shown: false }), win(3, 1600), win(4, 30, { shown: false, away: true })])).toBe(true);
     expect(await s.gather(d, [win(1, 1552), win(4, 1552)])).toBe(false);
     await s.leave(d, true);

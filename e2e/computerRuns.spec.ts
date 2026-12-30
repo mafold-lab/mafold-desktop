@@ -411,8 +411,8 @@ test("three agents at once, a desktop each; an app is one agent's at a time", as
   start(d, `return 1`);
   await expect.poll(() => d.lines.at(-1)).toMatchObject({ ev: "error", error: "busy" });
   // Each app on its agent's own desktop, and then in the person's row.
-  expect(did("set_window_frame")).toMatchObject([{ window_id: 77, x: 1552, y: 170 }, { window_id: 79, x: 3064, y: 170 }]);
-  await expect.poll(desktops).toEqual(expect.arrayContaining(["open [1] Used by Mafold", "open [2] Used by Mafold", "shut 1", "shut 2"]));
+  expect(did("set_window_frame")).toMatchObject([{ window_id: 77, x: 1552, y: 40 }, { window_id: 79, x: 3064, y: 40 }]);
+  await expect.poll(desktops).toEqual(expect.arrayContaining(["open 1", "open 2", "shut 1", "shut 2"]));
   expect(did("agent_display")).toHaveLength(0);
   expect((await tray()).filter((x) => x.includes(" in "))).toEqual(["Claude Code in Notepad", "Claude Code in Sketcher"]);
   expect(bar()).toBeUndefined();

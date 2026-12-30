@@ -21,8 +21,8 @@ export interface Area {
 }
 
 /** `name` is what macOS calls it (System Settings ▸ Displays, a window's "Move
- *  to …"), ops's words 12-29; [1]: one program works at a time. */
-const HIDDEN = { width: 1920, height: 1200, name: "[1] Used by Mafold" };
+ *  to …"). */
+const HIDDEN = { width: 1920, height: 1200, name: "Mafold" };
 /** From the screen's edge, clear of the menu bar macOS draws on it. */
 const EDGE = 40;
 const MAX_TRIES = 3;
@@ -35,11 +35,10 @@ export const isIn = (w: Area, a: Area): boolean => {
   return x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h;
 };
 
-/** Where a window goes on a screen: its own size, where that fits. `top`: kept
- *  free along the screen's top. */
-export function fitIn(w: Area, a: Area, top = EDGE): Area {
-  const [width, height] = [Math.min(w.w, a.w - 2 * EDGE), Math.min(w.h, a.h - top - EDGE)];
-  return { x: a.x + EDGE, y: a.y + top, w: width, h: height };
+/** Where a window goes on a screen: its own size, where that fits. */
+export function fitIn(w: Area, a: Area): Area {
+  const [width, height] = [Math.min(w.w, a.w - 2 * EDGE), Math.min(w.h, a.h - 2 * EDGE)];
+  return { x: a.x + EDGE, y: a.y + EDGE, w: width, h: height };
 }
 
 /** The person's monitors other than the main one, left to right: monitor 2 is

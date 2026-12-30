@@ -12,7 +12,7 @@ const at = (id) => {
   return n ? 100 + n : 1;
 };
 module.exports = {
-  open: async (n, name, w, h) => (did.push(`open ${name}`), { desktop: 100 + n, x: 1512 * n, y: 0, w, h, how: "" }),
+  open: async (n, name, w, h) => (did.push(`open ${n}`), { desktop: 100 + n, x: 1512 * n, y: 0, w, h, how: "" }),
   shut: async (n) => void did.push(`shut ${n}`),
   remove: (ids) => (did.push(`remove ${ids}`), { gone: ids.length, how: "" }),
   spaces: (ids) => ids.map((id) => [at(id)]),

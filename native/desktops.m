@@ -15,8 +15,8 @@
 //
 // `spaces([window…])` and `showing()` say what is where, by macOS's numbers.
 //
-// A desktop can't be named, so its name is drawn along its top, in letters
-// that can be read in Mission Control's small picture of it.
+// Each has a window of ours that nobody can see (ops 12-30: no name drawn on
+// it): a desktop with nothing on it is one macOS may drop.
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -30,7 +30,6 @@
 #define MAX_DESKTOPS 9
 static const uint32_t kVendor = 0x4D46;   // "MF"
 static const uint32_t kProduct = 0x4144;  // "AD"
-static const double kStrip = 120;
 
 @interface NSObject (MafoldVirtualDisplay)
 - (instancetype)initWithDescriptor:(id)descriptor;
@@ -241,10 +240,10 @@ static NSString* toDesktop(CGDirectDisplayID id_, bool* made, NSString** how) {
 
 // ── the screens ─────────────────────────────────────────────────────────────
 
-/** What a desktop has here: its screen while windows are moved, and its name. */
+/** What a desktop has here: its screen while windows are moved, and our window. */
 static id screens[MAX_DESKTOPS + 1];
 static _Atomic uint32_t screenOf[MAX_DESKTOPS + 1];
-static NSPanel* strips[MAX_DESKTOPS + 1];
+static NSPanel* holds[MAX_DESKTOPS + 1];
 
 typedef struct {
   CGDirectDisplayID id, mirrors;
@@ -374,12 +373,12 @@ static NSString* giveScreen(uint32_t n, NSString* name, uint32_t w, uint32_t h) 
   return wrong;
 }
 
-// ── the name along the top ──────────────────────────────────────────────────
+// ── the window that holds it ────────────────────────────────────────────────
 
-/** Along the top of the screen the desktop has, or of the main one, whose row
- *  it is in then. Never set to a place on the other: that moves it there. */
-static void layStrip(uint32_t n) {
-  NSPanel* p = strips[n];
+/** In a corner of the screen the desktop has, or of the main one, whose row it
+ *  is in then. Never set to a place on the other: that moves it there. */
+static void layHold(uint32_t n) {
+  NSPanel* p = holds[n];
   if (!p) return;
   CGDirectDisplayID id_ = screenOf[n];
   NSScreen* on = nil;
@@ -387,12 +386,11 @@ static void layStrip(uint32_t n) {
     if ([s.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == id_) on = s;
   if (id_ && !on) return;
   NSRect v = (on ?: NSScreen.screens.firstObject).visibleFrame;
-  NSRect to = NSMakeRect(NSMinX(v), NSMaxY(v) - kStrip, NSWidth(v), kStrip);
+  NSRect to = NSMakeRect(NSMinX(v), NSMaxY(v) - 1, 1, 1);
   if (!NSEqualRects(p.frame, to)) [p setFrame:to display:YES];
-  p.contentView.subviews.firstObject.frame = NSMakeRect(0, 14, NSWidth(v), 90);
 }
 
-static void drawStrip(uint32_t n, NSString* name) {
+static void hold(uint32_t n) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
@@ -400,26 +398,21 @@ static void drawStrip(uint32_t n, NSString* name) {
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification* note) {
                                                   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                                                    for (uint32_t i = 1; i <= MAX_DESKTOPS; i++) layStrip(i);
+                                                    for (uint32_t i = 1; i <= MAX_DESKTOPS; i++) layHold(i);
                                                   });
                                                 }];
   });
-  if (strips[n]) return layStrip(n);
+  if (holds[n]) return layHold(n);
   NSPanel* p = [[NSPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
   p.releasedWhenClosed = NO;
-  p.title = name;
   p.level = NSFloatingWindowLevel;
   p.hidesOnDeactivate = NO;
   p.ignoresMouseEvents = YES;
   p.hasShadow = NO;
-  p.backgroundColor = NSColor.controlAccentColor;
-  NSTextField* l = [NSTextField labelWithString:name];
-  l.font = [NSFont systemFontOfSize:72 weight:NSFontWeightSemibold];
-  l.textColor = NSColor.whiteColor;
-  l.alignment = NSTextAlignmentCenter;
-  [p.contentView addSubview:l];
-  strips[n] = p;
-  layStrip(n);
+  p.opaque = NO;
+  p.backgroundColor = NSColor.clearColor;
+  holds[n] = p;
+  layHold(n);
   [p orderFrontRegardless];
 }
 
@@ -503,7 +496,7 @@ static void done(napi_env env, napi_status status, void* data) {
     else {
       // This is the main thread: the only one that may draw.
       @autoreleasepool {
-        drawStrip(j->n, @(j->name));
+        hold(j->n);
       }
       napi_create_object(env, &out);
       number(env, out, "desktop", (double)j->desktop);
@@ -616,8 +609,8 @@ static napi_value remove_(napi_env env, napi_callback_info info) {
     }
     for (uint32_t n = 1; n <= MAX_DESKTOPS; n++) {
       if (screenOf[n]) dropScreen(n);
-      [strips[n] close];
-      strips[n] = nil;
+      [holds[n] close];
+      holds[n] = nil;
     }
     if (which.count) gone = removeNow(which, &how);
   }

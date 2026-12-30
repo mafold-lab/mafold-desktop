@@ -1,6 +1,6 @@
 // A desktop of its own for each agent at work (ops 12-29: «不同agent在不同
 // profile工作», in the row Mission Control shows, and the person's own left as
-// it is), numbered [1] to [3] along its top. What macOS lets be done with one
+// it is), three at most. What macOS lets be done with one
 // is native/desktops.m's: windows get there by way of a screen no monitor
 // shows, which the desktop has only while they are moved; then it is back in
 // the person's row, where they can look in or swipe to it.
@@ -10,13 +10,11 @@
 
 import { log } from "../log";
 import { nativePath } from "../paths";
-import type { AppWindow } from "./plan";
+import { readWindows, type AppWindow } from "./plan";
 import { fitIn, Homes, late, type Area, type Calls, type Place } from "./screens";
 
 /** How many agents work at once, each on its own. */
 export const MAX_DESKTOPS = 3;
-/** The name along its top (120 high, under the menu bar) covers no window. */
-const TOP = 170;
 const MAX_TRIES = 3;
 /** Windows still coming keep the screen; then the desktop joins the row. */
 const SETTLE_MS = 1_500;
@@ -24,11 +22,15 @@ const SETTLE_MS = 1_500;
 const EMPTY_MS = 12_000;
 /** Mission Control waits for the person's hands to rest, though not for ever. */
 const REST_MS = 1_000;
+/** A window is where it is once two looks this far apart say so. */
+const LOOK_MS = 150;
+const MAX_LOOKS = 10;
 const MAX_REST_MS = 10_000;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export interface NativeDesktops {
+  /** `name`: its screen's, in System Settings ▸ Displays while it has one. */
   open(n: number, name: string, w: number, h: number): Promise<Area & { desktop: number; how: string }>;
   shut(n: number): Promise<void>;
   /** By macOS's own numbers, waited for: how many went. */
@@ -92,7 +94,7 @@ export class Desktops {
       }
       if (this.closed) throw new Error("Mafold is quitting");
       const { width, height } = this.size();
-      const at = await this.n.open(n, `[${n}] Used by Mafold`, width, height);
+      const at = await this.n.open(n, "Mafold", width, height);
       if (this.made.get(n) !== at.desktop) log(`computer runs: desktop [${n}] ready, ${at.how}`);
       this.made.set(n, at.desktop);
       return at;
@@ -169,12 +171,13 @@ export class AgentDesktop implements Place {
   async gather(d: Calls, windows: readonly AppWindow[]): Promise<boolean> {
     const strays = this.all.strays(windows.filter((w) => (w.shown || w.away) && (this.tries.get(w.id) ?? 0) < MAX_TRIES), this.desktop);
     if (!strays.length) return false;
+    const rested = await this.atRest(d, strays);
     const area = await this.attach();
     let moved = false;
-    for (const w of strays) {
+    for (const w of rested) {
       this.tries.set(w.id, (this.tries.get(w.id) ?? 0) + 1);
       try {
-        await this.homes.move(d, w, fitIn(w, area, TOP));
+        await this.homes.move(d, w, fitIn(w, area));
         moved = true;
       } catch {
         this.tries.set(w.id, MAX_TRIES);
@@ -182,6 +185,27 @@ export class AgentDesktop implements Place {
     }
     this.settle(SETTLE_MS);
     return moved;
+  }
+
+  /** Them as they are once they hold still. While Mission Control closes, macOS
+   *  gives a window's frame as it is drawn, smaller: taken for its own, that is
+   *  the size it would be given back in (WeChat, 12-30). */
+  private async atRest(d: Calls, windows: AppWindow[]): Promise<AppWindow[]> {
+    let was = windows;
+    for (let i = 0; i < MAX_LOOKS; i++) {
+      await sleep(LOOK_MS);
+      const now: AppWindow[] = [];
+      try {
+        for (const pid of new Set(was.map((w) => w.pid))) now.push(...readWindows((await d.call("list_windows", { pid })).data));
+      } catch {
+        break;
+      }
+      // One closed since is nobody's to move.
+      const same = was.flatMap((w) => now.find((n) => n.id === w.id) ?? []);
+      if (same.length === was.length && same.every((n, j) => n.x === was[j].x && n.y === was[j].y && n.w === was[j].w && n.h === was[j].h)) break;
+      was = same;
+    }
+    return was;
   }
 
   /** The person goes to it, once it is in their row: nothing is brought over. */

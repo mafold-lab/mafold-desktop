@@ -16,10 +16,12 @@ function mac() {
   const did: string[] = [];
   const m = {
     on, screens, did, looking: HOME, idleFor: 5_000, fails: "",
+    /** How wide window 5 is drawn, look after look; the last one stays. */
+    drawn: [400],
     native: {
       open: async (n: number, name: string, w: number, h: number) => {
         if (m.fails) throw new Error(m.fails);
-        did.push(`open ${name} ${w}x${h}`);
+        did.push(`open ${n} ${name} ${w}x${h}`);
         screens.add(n);
         return { desktop: 100 + n, x: 1500 * n, y: 0, w, h, how: "" };
       },
@@ -36,7 +38,12 @@ function mac() {
       idle: () => m.idleFor,
     },
     /** The driver: a window goes to the desktop showing where it is put. */
-    call: async (_: string, a: Record<string, unknown> = {}) => {
+    call: async (name: string, a: Record<string, unknown> = {}) => {
+      if (name === "list_windows") {
+        const width = m.drawn.length > 1 ? m.drawn.shift()! : m.drawn[0];
+        const windows = [...on.keys()].map((id) => ({ window_id: id, pid: 7, bounds: { x: 10, y: 40, width: id === 5 ? width : 400, height: 300 } }));
+        return { text: "", picture: null, data: { windows } };
+      }
       const n = Math.floor(Number(a.x) / 1500);
       if (n && !screens.has(n)) throw new Error("no screen there");
       on.set(Number(a.window_id), n ? 100 + n : m.looking);
@@ -49,7 +56,7 @@ function mac() {
 const win = (id: number, x = 10, more = {}) => ({ id, pid: 7, title: "", x, y: 40, w: 400, h: 300, shown: true, away: false, z: 1, ...more });
 
 describe("a desktop for each agent", () => {
-  beforeEach(() => void vi.useFakeTimers());
+  beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
   afterEach(() => void vi.useRealTimers());
   const all = (m: ReturnType<typeof mac>) => new Desktops(m.native, () => ({ width: 1470, height: 956 }));
 
@@ -58,7 +65,7 @@ describe("a desktop for each agent", () => {
     const a = all(m);
     const [one, two, three] = [await a.lend(() => true), await a.lend(() => true), await a.lend(() => true)];
     expect([one.n, two.n, three.n]).toEqual([1, 2, 3]);
-    expect(m.did[1]).toBe("open [2] Used by Mafold 1470x956");
+    expect(m.did[1]).toBe("open 2 Mafold 1470x956");
     await expect(a.lend(() => true)).rejects.toThrow("every desktop");
     await two.leave(m);
     expect((await a.lend(() => true)).n).toBe(2);
@@ -70,12 +77,22 @@ describe("a desktop for each agent", () => {
     // 6 is closed: macOS has it on none.
     expect(await s.gather(m, [win(5), win(6, 10, { shown: false, away: true })])).toBe(true);
     expect(m.on.get(5)).toBe(101);
-    expect(m.did.at(-1)).toBe("put 5 1540,170 400x300");
+    expect(m.did.at(-1)).toBe("put 5 1540,40 400x300");
     await vi.advanceTimersByTimeAsync(1_600);
     expect(m.screens.size).toBe(0);
     expect(await s.gather(m, [win(5, 40, { shown: false, away: true })])).toBe(false);
     await s.leave(m);
     expect([m.on.get(5), m.screens.size]).toEqual([HOME, 0]);
+    expect(m.did.at(-2)).toBe("put 5 10,40 400x300");
+  });
+  it("gives a window back in its own size, not the one Mission Control drew it in", async () => {
+    const m = mac();
+    const s = await all(m).lend(() => true);
+    m.on.set(5, HOME);
+    m.drawn = [250, 390, 400];
+    expect(await s.gather(m, [win(5, 10, { w: 160 })])).toBe(true);
+    expect(m.did.at(-1)).toBe("put 5 1540,40 400x300");
+    await s.leave(m);
     expect(m.did.at(-2)).toBe("put 5 10,40 400x300");
   });
   it("takes a window that comes later", async () => {
@@ -137,7 +154,7 @@ describe("a desktop for each agent", () => {
     expect(s.n).toBe(1);
     m.on.set(5, HOME);
     let calls = 0;
-    const no = { call: async () => { calls++; throw new Error("no"); } };
+    const no = { call: async (name: string) => { if (name === "set_window_frame") calls++; throw new Error("no"); } };
     for (let i = 0; i < 5; i++) expect(await s.gather(no, [win(5)])).toBe(false);
     expect(calls).toBe(1);
   });
