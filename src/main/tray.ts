@@ -44,10 +44,12 @@ export function refreshTray(shell: Shell, os: "macos" | "windows" | "linux"): vo
   const { total, top } = shell.unread;
   const t = (k: string, v?: Record<string, string | number>) => shell.strings.t(k, v);
 
-  // Agents at work on desktops of their own (computerRuns/): said here, as
-  // nothing of it is on the person's.
+  // Agents at work on screens of their own (computerRuns/): said here, as
+  // nothing of it is on the person's. And the apps they may use: one unticked
+  // is asked for again.
   const runs = shell.computerRuns?.tray() ?? [];
-  const menuKey = JSON.stringify([runs.map((r) => r.says), top, shell.updateReady, shell.strings.language]);
+  const allowed = shell.computerRuns?.allowedApps();
+  const menuKey = JSON.stringify([runs.map((r) => r.says), allowed?.apps.map((a) => a.label), top, shell.updateReady, shell.strings.language]);
   if (tray && menuKey !== drawn.menu) {
     drawn.menu = menuKey;
     const rows: MenuItemConstructorOptions[] = top.length
@@ -65,6 +67,7 @@ export function refreshTray(shell: Shell, os: "macos" | "windows" | "linux"): vo
       ...rows,
       { type: "separator" },
       { label: t("desktop.tray.open"), click: () => shell.showWindow() },
+      ...(allowed?.apps.length ? [{ label: allowed.title, submenu: allowed.apps.map((a) => ({ label: a.label, type: "checkbox" as const, checked: true, click: a.forget })) }] : []),
       ...(shell.updateReady ? [{ label: t("desktop.update.restart"), click: () => restartToUpdate() }] : []),
       { type: "separator" },
       { label: t("desktop.tray.quit"), click: () => app.quit() },
@@ -111,7 +114,7 @@ export const trayLabels = (): string[] => [...lastLabels];
 
 /** A press on one of them, for tests. */
 export function trayPress(label: string): boolean {
-  const item = lastMenu?.items.find((i) => i.label === label && i.enabled);
+  const item = lastMenu?.items.flatMap((i) => [i, ...(i.submenu?.items ?? [])]).find((i) => i.label === label && i.enabled);
   item?.click();
   return !!item;
 }

@@ -45,9 +45,9 @@ import { Shell } from "./shell";
 import { closeTabOnKey, guardSites } from "./sites";
 import { SavedFiles } from "./savedFiles";
 import { BrowserRuns, browserRunsConfirm } from "./browserRuns";
-import { ComputerRuns, computerRunsConfirm } from "./computerRuns";
-import { loadDesktops } from "./computerRuns/desktops";
+import { ComputerRuns } from "./computerRuns";
 import { loadHands } from "./computerRuns/hands";
+import { loadScreens } from "./computerRuns/hidden";
 import { createTray, refreshTray, trayLabels, trayPress } from "./tray";
 import { initUpdater } from "./updater";
 import { createMainWindow, saveWindowState } from "./window";
@@ -174,7 +174,7 @@ if (!app.requestSingleInstanceLock()) {
     // (`desktop.js@`) doesn't offer it.
     const cua = cfg.test?.cua ?? resourcePath("bin", `${process.platform}-${process.arch}`, "cua-driver");
     const hands = os !== "windows" && existsSync(cua) ? loadHands(cfg.test?.hands) : null;
-    if (hands) s.computerRuns = new ComputerRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), exe: cua, hands, desktops: loadDesktops(cfg.test), confirm: computerRunsConfirm(s) });
+    if (hands) s.computerRuns = new ComputerRuns(s, { home: cliPaths(cfg, os).home, data: app.getPath("userData"), exe: cua, hands, screens: loadScreens(cfg.test) });
     else {
       leaveOut("computer-runs");
       leaveOut("computer-access");

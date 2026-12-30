@@ -7,8 +7,7 @@ import { MAX_CALL } from "../browserRuns/channels";
 import { MAX_READ, PRELUDE_BASE, RunCallError, wrapWith } from "../browserRuns/plan";
 import type { ScreenWant } from "./screens";
 
-/** One run at a time: one bar, and one agent in the person's apps. */
-/** Where none has a desktop of its own; with them, desktops.ts `MAX_DESKTOPS`. */
+/** With only the driver's screen; with this app's own, hidden.ts `MAX_SCREENS`. */
 export const MAX_COMPUTER_RUNS = 1;
 /** Apps a run may have open. */
 export const MAX_APPS = 8;
@@ -167,6 +166,14 @@ const STRIP_H = 80;
 /** Whether an app has a window to work in as it is. */
 export const hasWindow = (windows: readonly AppWindow[]): boolean => windows.some((w) => (w.shown || w.away) && w.h >= STRIP_H);
 
+/** The app the person goes on in when an agent takes the one they are in: the
+ *  frontmost other window on their screen. Never one of an app an agent has
+ *  (`lent`), or of the driver's. */
+export function nextFront(apps: readonly AppInfo[], windows: readonly AppWindow[], lent: ReadonlySet<string>): AppWindow | null {
+  const theirs = new Set(apps.filter((a) => a.pid && !lent.has(a.id) && !a.id.startsWith("com.trycua.")).map((a) => a.pid));
+  return windows.find((x) => x.shown && !x.away && x.h >= STRIP_H && theirs.has(x.pid)) ?? null;
+}
+
 /** The window a call means: the one it named, or the front one. */
 export function pickWindow(windows: readonly AppWindow[], id: number | undefined, app: string): AppWindow {
   if (id !== undefined) {
@@ -249,7 +256,7 @@ export function readComputerCall(json: unknown): ComputerCall | null {
   }
   if (!o) return null;
   if (o.op === "apps") return { op: "apps" };
-  if (o.op === "screen") return o.on === "hidden" || o.on === "here" || (typeof o.on === "number" && Number.isInteger(o.on) && o.on >= 2 && o.on <= 9) ? { op: "screen", on: o.on } : null;
+  if (o.op === "screen") return o.on === "hidden" || (typeof o.on === "number" && Number.isInteger(o.on) && o.on >= 2 && o.on <= 9) ? { op: "screen", on: o.on } : null;
   if (o.op === "open") {
     const name = words(o.name, 200);
     return name ? { op: "open", name } : null;
@@ -299,7 +306,7 @@ export function readComputerCall(json: unknown): ComputerCall | null {
 
 /** How each call is written: what a program hears for one that isn't. */
 const USAGE: Partial<Record<string, string>> = {
-  screen: 'computer.screen(where), before the first computer.open: "hidden" (as without it: a desktop of your own), 2 or 3 (that monitor of your owner\'s), or "here" (each window where it is)',
+  screen: 'computer.screen(where), before the first computer.open: "hidden" (as without it: a screen of your own), 2 or 3 (that monitor of your owner\'s)',
   open: 'computer.open(name) takes an app\'s name or its bundle id: computer.open("Notes")',
   look: 'app.look({find: "words", window: id}) — both can be left out',
   click: `app.click(target, {count: 1–3, button: "right", front: true}): target is a ref from app.look() ("e12"), the words on the thing, or a point of the last picture, {x, y}`,

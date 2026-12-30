@@ -2,7 +2,7 @@
 # Builds what a computer run needs of macOS to dist/native, both architectures
 # in one binary each, as build-window-cut.sh builds the corner cut: the
 # person's hands (native/hands.m, src/main/computerRuns/hands.ts) and the
-# desktops agents work on (native/desktops.m, src/main/computerRuns/desktops.ts).
+# screens agents work on (native/screens.m, src/main/computerRuns/hidden.ts).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 headers="$(dirname "$(dirname "$(node -p 'process.execPath')")")/include/node"
@@ -17,4 +17,4 @@ build() {
   echo "built $out ($(lipo -archs "$out"))"
 }
 build hands -framework AppKit -framework ImageIO -framework Vision "$root/native/hands.m"
-build desktops -framework AppKit -framework ApplicationServices -framework IOKit "$root/native/desktops.m"
+build screens -framework AppKit "$root/native/screens.m"

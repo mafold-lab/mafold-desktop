@@ -6,11 +6,14 @@
 // pictures in that app's windows, in the background, while the person goes on
 // in theirs.
 //
-// The person says yes once per agent and app, in the shell's own dialog,
-// until Mafold quits. Password managers, the system's settings and questions,
-// and Mafold itself are never lent; a terminal is seen and not touched
-// (plan.ts `appRule`). While a run has an app the bar at the top of the
-// screen says who works where, with Take over / Hand back and Stop.
+// The person says yes once per agent and app, in the bar at the top of their
+// screen, which takes neither the front nor the keyboard (ops 12-30); it is
+// kept, and taken back from Mafold's icon in the menu bar (allowed.ts).
+// Password managers, the system's settings and questions, and Mafold itself
+// are never lent; a terminal is seen and not touched (plan.ts `appRule`).
+// Each run works on a screen no monitor shows (screens.ts): the icon says who
+// works where, with Take over and Stop; the bar is there when the person has
+// the app, or is asked something.
 //
 // The person comes first (hands.ts): a press, a scroll or a key of theirs in
 // the app the run is in is Take over, and Escape twice there is Stop; what
@@ -19,10 +22,11 @@
 //
 // The program runs where a browser run's does (browserRuns/runner.ts): a
 // sandboxed page with no network. What works the windows is the driver
-// (driver.ts), a program of its own that lives as long as the run.
+// (driver.ts), a program of its own that lives as long as there are runs.
 
 import { randomUUID } from "node:crypto";
-import { dialog, nativeImage, screen } from "electron";
+import { join } from "node:path";
+import { nativeImage, powerMonitor, screen } from "electron";
 
 import { MAX_LOG_LINE } from "../browserRuns/channels";
 import { Door, type DoorClient } from "../browserRuns/door";
@@ -33,17 +37,18 @@ import { log } from "../log";
 import type { Shell } from "../shell";
 import type { BrowserRunState, ComputerRunFace, ComputerRunsEvent } from "../../shared/desktopHost.generated";
 import { grantsOf, openGrant, type Grants } from "./access";
+import { AllowedApps } from "./allowed";
 import { careOfKeys, careOfPress, ESC_MS, middleOf, thingAt, typesReturn, type Care } from "./care";
-import { Driver } from "./driver";
+import { type Driver, Drivers } from "./driver";
 import type { Hand, Hands, Taken } from "./hands";
 import type { ComputerAct } from "./pages";
 import {
-  appRule, byWords, computerCallHelp, computerNamesToo, hasWindow, MAX_APPS, MAX_COMPUTER_RUNS, MAX_ITEMS, pickApp, pickWindow, readApps, readComputerCall, readDone, readLook, readWindows, wrapComputerProgram,
+  appRule, byWords, computerCallHelp, computerNamesToo, hasWindow, MAX_APPS, MAX_COMPUTER_RUNS, MAX_ITEMS, nextFront, pickApp, pickWindow, readApps, readComputerCall, readDone, readLook, readWindows, wrapComputerProgram,
   type Answer, type AppInfo, type AppRule, type AppWindow, type ComputerCall, type Ref, type Target,
 } from "./plan";
-import { Desktops, MAX_DESKTOPS, type NativeDesktops } from "./desktops";
-import { AgentScreen, monitor, type Place, type ScreenWant } from "./screens";
-import { AccessPanel, Bar } from "./windows";
+import { HiddenScreens, MAX_SCREENS, type NativeScreens } from "./hidden";
+import { AgentScreen, monitor, type ScreenWant } from "./screens";
+import { AccessPanel, Bar, standIn } from "./windows";
 
 /** An app a run opened, and what it last read of it. */
 interface OpenApp {
@@ -52,13 +57,12 @@ interface OpenApp {
   pid: number;
   /** The last look: which window, and what its refs stand for. */
   seen: { window: number; refs: Map<string, Ref> } | null;
+  /** The driver its last picture is of: that one can place a point of it. */
+  era: number;
   /** What the run wrote here since the person last let something go out. */
   wrote: string | null;
   /** When the person's hands were last on it. */
   touched: number;
-  /** Its windows stay where they are: the person was in it when the run came,
-   *  or it is only looked at. */
-  stays: boolean;
 }
 
 /** A press that waits for the person's yes. */
@@ -69,6 +73,14 @@ interface Asking {
   picture: string;
   at: { x: number; y: number } | null;
   answer: (a: "yes" | "no" | "always") => void;
+}
+
+/** An app the person is asked for. */
+interface Lending {
+  app: AppInfo;
+  rule: AppRule;
+  since: number;
+  answer: (yes: boolean) => void;
 }
 
 type Act = Exclude<ComputerCall, { op: "apps" | "screen" | "open" | "ask" | "windows" | "look" | "shot" }>;
@@ -86,22 +98,26 @@ interface Run {
   why?: string;
   gate: Gate;
   asking: Asking | null;
+  lending: Lending | null;
   /** What it does in the apps, one thing after another: what the person was
    *  shown is what happens. */
   turn: Promise<unknown>;
   /** The driver has the app in front for a step the program asked it to. */
   front: boolean;
-  /** The screen asked for, and the one it works on once an app is open; null:
-   *  each window where it is. */
+  /** The screen asked for, and the one it works on, from its first app on. */
   want: ScreenWant;
-  screen: Place | null;
+  screen: AgentScreen | null;
   keep: NodeJS.Timeout | null;
+  /** Looks for windows its apps open meanwhile. */
+  sweep: NodeJS.Timeout | null;
   /** Calls under way, and the last thing asked of an app: a run that ends in
    *  one has its driver stopped at once. */
   busy: number;
   step: Promise<unknown>;
   /** Windows on their way back to the person, who took the app over. */
   moving: Promise<unknown>;
+  /** One look for windows to move after another: what each saw is so. */
+  gathering: Promise<unknown>;
   /** The person's last Escape in the app. */
   esc: number;
   timer: NodeJS.Timeout | null;
@@ -121,17 +137,15 @@ export interface ComputerRunsOptions {
   /** The driver's binary. */
   exe: string;
   hands: Hands;
-  /** What gives each agent a desktop; null where there is none to give. */
-  desktops: NativeDesktops | null;
-  /** The person's yes or no, in the shell's own dialog. */
-  confirm: (agent: string, app: AppInfo, rule: AppRule) => Promise<boolean>;
+  /** What gives each agent a screen of its own; null: the driver's, for one. */
+  screens: NativeScreens | null;
 }
 
 /** A page that reloads listens again in a moment: its runs go on. */
 const GRACE_MS = 15_000;
-/** How long an app has to show a window once opened. */
 /** The longer side of the driver's own pictures, when nothing else is asked. */
 const PICTURE_SIDE = 1366;
+/** How long an app has to show a window once opened. */
 const WINDOW_MS = 8_000;
 /** The driver takes the screen away from a run it hears nothing of for five
  *  minutes: one that waits for the person says it is still there. */
@@ -140,6 +154,22 @@ const KEEP_MS = 60_000;
 const GRANT_MS = 1_500;
 /** Hands on an app this lately are still on it when the run comes to it. */
 const TOUCH_MS = 3_000;
+/** An app that comes to the front this soon after a press in the Dock is the
+ *  one the person pressed there. */
+const DOCK_MS = 1_000;
+const DOCK = "com.apple.dock";
+/** …or this soon after ⌘: the driver puts back within 0.12 s what came by itself. */
+const KEYED_MS = 1_000;
+const STEAL_MS = 300;
+/** An app the person is in goes once their hands have been off it this long. */
+const REST_MS = 5_000;
+/** How often a run looks for windows its apps opened on the person's screen. */
+const SWEEP_MS = 200;
+/** A question that comes up under a press of the person's isn't answered by it. */
+const MEANT_MS = 600;
+/** How long a window that gives no picture is asked again: while the person
+ *  swipes from desktop to desktop, macOS has none of any (ops's Mac, 12-30). */
+const PICTURE_MS = 2_000;
 /** How often a run asks again for an app another one has. */
 const LENT_MS = 300;
 /** Looking a window over for password fields: a big one takes a second or two. */
@@ -150,43 +180,26 @@ const SHOWN = { w: 560, h: 200 };
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 2000);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** The shell's own dialog: its words, not the page's (`frozen`). */
-export function computerRunsConfirm(shell: Shell): ComputerRunsOptions["confirm"] {
-  return async (agent, app, rule) => {
-    const test = shell.cfg.test?.confirm;
-    if (test) return test === "yes";
-    const f = (k: string, vars?: Record<string, string>) => shell.strings.frozen(k, vars);
-    shell.showWindow();
-    const options = {
-      type: "question" as const,
-      message: f("desktop.computerRuns.ask", { agent: `@${agent}`, app: app.name }),
-      detail: f(rule === "look" ? "desktop.computerRuns.detailLook" : "desktop.computerRuns.detail", { app: app.name }),
-      buttons: [f("desktop.browserRuns.allow"), f("desktop.browserRuns.deny")],
-      defaultId: 1,
-      cancelId: 1,
-      noLink: true,
-    };
-    const win = shell.window;
-    const r = await (win && !win.isDestroyed() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
-    return r.response === 0;
-  };
-}
-
 export class ComputerRuns {
   private readonly runs = new Map<string, Run>();
-  private readonly allowed = new Set<string>();
+  private readonly allowed: AllowedApps;
   private readonly refused = new Set<string>();
   /** Where Return was let once and for all: by agent and app, until Mafold quits. */
   private readonly returns = new Set<string>();
   private readonly faces = new Map<string, ComputerRunFace>();
   /** One question at a time. */
   private asking: Promise<unknown> = Promise.resolve();
-  private readonly desktops: Desktops | null;
+  private readonly drivers: Drivers;
+  private readonly screens: HiddenScreens | null;
   /** An app is one run's at a time: by its id, until that run ends. */
   private readonly lent = new Map<string, Run>();
-  /** What is pressed and typed, in whichever run: one after another, as each
+  /** What is pressed and typed, in whichever run: one after another, as the
    *  driver keeps the person's app in front while it does. */
   private hitting: Promise<unknown> = Promise.resolve();
+  /** The person's last press, and in which process. */
+  private pressed = { pid: 0, at: 0 };
+  /** When their hands were last on each. */
+  private readonly touches = new Map<number, number>();
   /** The run the bar shows. */
   private barRun: Run | null = null;
   /** The windows of runs that ended, on their way back. */
@@ -201,7 +214,9 @@ export class ComputerRuns {
     private readonly o: ComputerRunsOptions,
   ) {
     this.bar = new Bar((a) => this.barRun && this.press(this.barRun, a));
-    this.desktops = o.desktops && new Desktops(o.desktops, () => screen.getPrimaryDisplay().size);
+    this.drivers = new Drivers(o.exe, `${o.data}/computer-driver`, () => this.driverWent());
+    this.allowed = new AllowedApps(join(o.data, "computer-apps.json"));
+    this.screens = o.screens && new HiddenScreens(o.screens, () => screen.getPrimaryDisplay().size);
     this.door = new Door({
       name: "computer",
       home: o.home,
@@ -239,7 +254,6 @@ export class ComputerRuns {
       this.listening = false;
       this.door.close();
       for (const run of [...this.runs.values()]) this.end(run, { ok: false, error: "closed" });
-      if (now) this.desktops?.close();
     };
     if (now || !this.runs.size) leave();
     else this.leaving = setTimeout(leave, GRACE_MS);
@@ -254,11 +268,17 @@ export class ComputerRuns {
   // ── the bar ───────────────────────────────────────────────────────────────
 
   private press(run: Run, a: ComputerAct): void {
-    if (run.ended || !run.at) return;
+    if (run.ended) return;
+    if (run.lending) {
+      if ((a === "yes" || a === "no") && Date.now() - run.lending.since > MEANT_MS) run.lending.answer(a === "yes");
+      return;
+    }
+    if (!run.at) return;
     if (a === "stop") this.end(run, { ok: false, error: "stopped" });
     else if (a === "yes" || a === "no" || a === "always") run.asking?.answer(a);
     else if (a === "take") this.take(run);
     else if (a === "hand" && !run.asking) {
+      run.screen?.again();
       this.set(run, "working");
       run.gate.open();
     }
@@ -271,18 +291,17 @@ export class ComputerRuns {
     this.bringOver(run);
   }
 
-  /** The app the person took over, in front of them: on its desktop, which
-   *  macOS goes to, or on their own screen, and taken to the agent's again once
-   *  they hand it back. */
+  /** The app the person took over, in front of them on their own screen, and
+   *  taken to the agent's again once they hand it back. */
   private bringOver(run: Run): void {
     const app = run.at;
     const d = run.driver;
     const on = run.screen;
-    if (!on || !d || !app || app.stays) return;
+    if (!on || !d || !app) return;
     run.moving = run.step
       .then(async () => {
         await on.back(d, app.pid);
-        const w = readWindows((await d.call("list_windows", { pid: app.pid })).data).find((x) => x.shown || (on.reachable && x.away));
+        const w = readWindows((await d.call("list_windows", { pid: app.pid })).data).find((x) => x.shown);
         if (w && run.state === "yours") await d.call("bring_to_front", { pid: app.pid, window_id: w.id });
       })
       .catch((err: unknown) => log("computer runs: an app not brought over:", messageOf(err)));
@@ -290,7 +309,7 @@ export class ComputerRuns {
 
   /** The run works where the person doesn't see it. */
   private unseen(run: Run): boolean {
-    return run.screen !== null && run.screen.display === null && !!run.at && !run.at.stays && run.state === "working" && !run.asking;
+    return run.screen !== null && run.screen.display === null && !!run.at && run.state === "working" && !run.asking;
   }
 
   /** What the menu-bar item says and does for each run that is where the
@@ -304,12 +323,44 @@ export class ComputerRuns {
     });
   }
 
+  /** The apps agents may use without being asked for, for the icon's menu. */
+  allowedApps(): { title: string; apps: Array<{ label: string; forget: () => void }> } {
+    return {
+      title: this.shell.strings.t("desktop.computerRuns.allowed"),
+      apps: this.allowed.list().map((a) => ({ label: `${a.name} · @${a.agent}`, forget: () => this.forget(a.agent, a.app) })),
+    };
+  }
+
+  /** Not lent any more, by a run that has it now either. */
+  private forget(agent: string, app: string): void {
+    this.allowed.remove(agent, app);
+    for (const run of [...this.runs.values()]) if (run.agent === agent && run.apps.has(app)) this.end(run, { ok: false, error: "stopped" });
+    this.shell.changed();
+  }
+
   private nameOf(run: Run): string {
     return this.faces.get(run.agent)?.name || run.agent.slice(run.agent.indexOf(":") + 1);
   }
 
+  /** An app the person brings up from the Dock or with ⌘Tab while an agent has
+   *  it on its own screen: they would see nothing come, so it is Take over. */
+  private async fronted(): Promise<void> {
+    const { pid, at } = this.pressed;
+    const run = [...this.runs.values()].find((r) => r.driver && this.unseen(r));
+    const keyed = (this.o.screens?.keyed() ?? Infinity) < KEYED_MS;
+    if (!run?.driver || !(keyed || Date.now() - at < DOCK_MS)) return;
+    if (keyed) await sleep(STEAL_MS);
+    const apps = readApps((await run.driver.call("list_apps")).data);
+    const on = apps.find((a) => a.pid === pid);
+    const front = apps.find((a) => a.front);
+    if (front && (keyed || !on || on.id === DOCK)) this.hand({ kind: "press", pid: front.pid, esc: false });
+  }
+
   /** The person's hands are on an app of theirs. */
   private hand(h: Hand): void {
+    if (h.kind === "front") return void this.fronted().catch(() => undefined);
+    if (h.kind === "press") this.pressed = { pid: h.pid, at: Date.now() };
+    this.touches.set(h.pid, Date.now());
     for (const run of this.runs.values()) {
       for (const app of run.apps.values()) if (app.pid === h.pid) app.touched = Date.now();
       if (run.ended || run.at?.pid !== h.pid) continue;
@@ -331,9 +382,9 @@ export class ComputerRuns {
    *  answered; then one that waits for the person, or is in their hands; then
    *  one they can see. */
   private forBar(): Run | null {
-    const runs = [...this.runs.values()].filter((r) => !r.ended && r.at && !this.unseen(r));
-    if (this.barRun?.asking && runs.includes(this.barRun)) return this.barRun;
-    const rank = (r: Run) => (r.asking ? 0 : r.state === "needs-you" ? 1 : r.state === "yours" ? 2 : 3);
+    const runs = [...this.runs.values()].filter((r) => !r.ended && (r.lending || (r.at && !this.unseen(r))));
+    if ((this.barRun?.asking || this.barRun?.lending) && runs.includes(this.barRun)) return this.barRun;
+    const rank = (r: Run) => (r.asking || r.lending ? 0 : r.state === "needs-you" ? 1 : r.state === "yours" ? 2 : 3);
     return runs.sort((a, b) => rank(a) - rank(b))[0] ?? null;
   }
 
@@ -341,11 +392,32 @@ export class ComputerRuns {
     this.shell.changed();
     // Nothing over the person's own screen while an agent works on its own.
     const run = (this.barRun = this.forBar());
-    if (!run?.at) return this.bar.close();
-    this.bar.display = run.at.stays ? null : (run.screen?.display ?? null);
+    if (!run) return this.bar.close();
+    this.bar.display = run.screen?.display ?? null;
     const t = (k: string, vars?: Record<string, string>) => this.shell.strings.t(`desktop.computerRuns.${k}`, vars);
     const face = this.faces.get(run.agent);
     const name = this.nameOf(run);
+    if (run.lending) {
+      // The shell's own words, not the page's (`frozen`).
+      const f = (k: string, vars?: Record<string, string>) => this.shell.strings.frozen(`desktop.${k}`, vars);
+      const { app, rule } = run.lending;
+      return this.bar.ask({
+        name,
+        image: face?.image ?? "",
+        accent: face?.accent ?? "",
+        onAccent: face?.onAccent ?? "",
+        title: f("computerRuns.ask", { agent: `@${run.agent}`, app: app.name }),
+        about: f(rule === "look" ? "computerRuns.detailLook" : "computerRuns.detail", { app: app.name }),
+        where: "",
+        what: "",
+        picture: "",
+        at: null,
+        no: f("browserRuns.deny"),
+        yes: f("browserRuns.allow"),
+        always: "",
+      });
+    }
+    if (!run.at) return this.bar.close();
     const app = run.at.info.name;
     if (run.asking) {
       const { care, where, what, picture, at } = run.asking;
@@ -373,7 +445,8 @@ export class ComputerRuns {
       onAccent: face?.onAccent ?? "",
       who,
       words: who === "you" ? t("yours", { name, app }) : who === "asked" ? t("needsYou", { name, why: run.why || t("aStep") }) : t("working", { name, app }),
-      take: t("takeOver"),
+      // Asked for an app on the agent's own screen: Take over brings it to them.
+      take: who === "asked" && run.screen?.display !== null ? "" : t("takeOver"),
       hand: t("handBack"),
       stop: t("stop"),
     });
@@ -391,8 +464,8 @@ export class ComputerRuns {
   }
 
   private async start(client: DoorClient, req: Extract<DoorRequest, { op: "run" }>): Promise<void> {
-    if (this.runs.size >= (this.desktops ? MAX_DESKTOPS : MAX_COMPUTER_RUNS)) return client.send({ ev: "error", error: "busy", id: req.id });
-    const run: Run = { id: randomUUID(), agent: client.agent, client, runner: null, driver: null, apps: new Map(), at: null, state: "working", gate: new Gate(), asking: null, turn: Promise.resolve(), front: false, want: "hidden", screen: null, keep: null, busy: 0, step: Promise.resolve(), moving: Promise.resolve(), esc: 0, timer: null, logged: 0, shots: 0, told: false, ended: false };
+    if (this.runs.size >= (this.screens ? MAX_SCREENS : MAX_COMPUTER_RUNS)) return client.send({ ev: "error", error: "busy", id: req.id });
+    const run: Run = { id: randomUUID(), agent: client.agent, client, runner: null, driver: null, apps: new Map(), at: null, state: "working", gate: new Gate(), asking: null, lending: null, turn: Promise.resolve(), front: false, want: "hidden", screen: null, keep: null, sweep: null, busy: 0, step: Promise.resolve(), moving: Promise.resolve(), gathering: Promise.resolve(), esc: 0, timer: null, logged: 0, shots: 0, told: false, ended: false };
     this.runs.set(run.id, run);
     client.send({ ev: "run", id: req.id, run: run.id, files: 0 });
     const wrong = syntaxError(req.program, wrapComputerProgram);
@@ -420,11 +493,13 @@ export class ComputerRuns {
     run.ended = true;
     if (run.timer) clearTimeout(run.timer);
     if (run.keep) clearInterval(run.keep);
-    // The driver first: what it was about to press isn't pressed.
+    if (run.sweep) clearInterval(run.sweep);
+    // First: what it was about to press isn't pressed.
     if (run.busy || !run.screen) run.driver?.stop();
     if (run.screen && run.driver) this.leavingScreen = Promise.allSettled([this.leavingScreen, this.leaveScreen(run, run.screen, run.driver, !run.busy)]).then(() => undefined);
     run.runner?.close();
     run.asking?.answer("no");
+    run.lending?.answer(false);
     run.gate.open();
     this.runs.delete(run.id);
     for (const [id, by] of this.lent) if (by === run) this.lent.delete(id);
@@ -438,17 +513,29 @@ export class ComputerRuns {
   }
 
   /** Every window back where it was, and the agent's screen away: by the run's
-   *  own driver, or by a new one where that had to stop in the middle of a call. */
-  private async leaveScreen(run: Run, on: Place, was: Driver, own: boolean): Promise<void> {
-    const d = own ? was : this.newDriver(run);
+   *  own session, or by another where that had to stop in the middle of a call. */
+  private async leaveScreen(run: Run, on: AgentScreen, was: Driver, own: boolean): Promise<void> {
+    const d = own ? was : this.drivers.driver(`mafold-${run.id}-back`);
     try {
       if (!own) await d.start();
+      await this.keepOver(d, on).catch((err: unknown) => log("computer runs: the person's window not kept over:", messageOf(err)));
       await on.leave(d, own);
     } catch (err) {
       log("computer runs: windows not put back:", messageOf(err));
     } finally {
       d.stop();
     }
+  }
+
+  /** What the agent pressed in is over the person's own window by now, to macOS:
+   *  given back so, it would cover it. Theirs goes over it first, unseen. */
+  private async keepOver(d: Driver, on: AgentScreen): Promise<void> {
+    const windows = readWindows((await d.call("list_windows", { on_screen_only: true })).data);
+    const over = windows.find((w) => on.holds(w));
+    if (!over) return;
+    const front = readApps((await d.call("list_apps")).data).find((a) => a.front);
+    const theirs = front && windows.find((w) => w.pid === front.pid && w.shown && !on.holds(w));
+    if (theirs && theirs.z < over.z) await d.call("bring_to_front", { pid: theirs.pid, window_id: theirs.id });
   }
 
   private set(run: Run, state: BrowserRunState, why?: string, settings = false): void {
@@ -475,30 +562,46 @@ export class ComputerRuns {
 
   // ── what a run needs first ────────────────────────────────────────────────
 
-  /** Yes once per agent and app, until Mafold quits; a no stands as long. */
-  private ask(agent: string, app: AppInfo, rule: AppRule): Promise<boolean> {
-    const key = grantKey(agent, app.id);
-    const known = () => (this.allowed.has(key) ? true : this.refused.has(key) ? false : null);
+  /** Yes once per agent and app; a no stands until Mafold quits. */
+  private ask(run: Run, app: AppInfo, rule: AppRule): Promise<boolean> {
+    const key = grantKey(run.agent, app.id);
+    const known = () => (this.allowed.has(run.agent, app.id, rule) ? true : this.refused.has(key) ? false : null);
     const now = known();
     if (now !== null) return Promise.resolve(now);
     const answer = this.asking.then(async () => {
       const said = known();
-      if (said !== null) return said;
-      const yes = await this.o.confirm(agent, app, rule).catch(() => false);
-      (yes ? this.allowed : this.refused).add(key);
-      log("computer runs:", yes ? "allowed" : "refused", agent, app.id);
+      if (said !== null || run.ended) return !!said;
+      const yes = await this.lend(run, app, rule);
+      if (run.ended) return false;
+      if (yes) this.allowed.add(run.agent, app, rule);
+      else this.refused.add(key);
+      log("computer runs:", yes ? "allowed" : "refused", run.agent, app.id);
+      this.shell.changed();
       return yes;
     });
     this.asking = answer.catch(() => undefined);
     return answer;
   }
 
+  /** Asked in the bar's place, over whatever the person is in. */
+  private async lend(run: Run, app: AppInfo, rule: AppRule): Promise<boolean> {
+    const test = this.shell.cfg.test?.confirm;
+    if (test) return test === "yes";
+    const said = await new Promise<boolean>((answer) => {
+      run.lending = { app, rule, since: Date.now(), answer };
+      this.set(run, "needs-you", this.shell.strings.t("desktop.computerRuns.ask", { agent: `@${run.agent}`, app: app.name }));
+    });
+    run.lending = null;
+    this.set(run, "working");
+    return said;
+  }
+
   private reading: Promise<Grants | null> | null = null;
-  /** Which of the two macOS settings are on, with no run under way: asked of a
-   *  driver of its own, which ends with the answer. Null: it didn't say. */
+  /** Which of the two macOS settings are on: asked of the driver, which ends
+   *  with the answer when no run has it. Null: it didn't say. */
   grants(): Promise<Grants | null> {
     this.reading ??= (async () => {
-      const d = new Driver({ exe: this.o.exe, home: `${this.o.data}/computer-driver`, session: "mafold-access" });
+      const d = this.drivers.driver("mafold-access");
       try {
         await d.start();
         return await grantsOf(d);
@@ -513,8 +616,14 @@ export class ComputerRuns {
     return this.reading;
   }
 
-  private newDriver(run: Run): Driver {
-    return new Driver({ exe: this.o.exe, home: `${this.o.data}/computer-driver`, session: `mafold-${run.id}` });
+  /** The driver went with runs still at work: it was stopped in the middle of
+   *  another's press, or it broke. What they read of their apps was its, and so
+   *  was a hidden screen: a run on one of those is over, its windows put back. */
+  private driverWent(): void {
+    for (const run of [...this.runs.values()]) {
+      for (const app of run.apps.values()) app.seen = null;
+      if (run.screen?.drivers) this.end(run, { ok: false, error: "failed", message: "the screen this run worked on went away: run the program again" });
+    }
   }
 
   /** The run's driver, started once. */
@@ -523,7 +632,7 @@ export class ComputerRuns {
     await this.leavingScreen;
     if (run.ended) throw new RunCallError("ended");
     if (run.driver) return run.driver;
-    const d = this.newDriver(run);
+    const d = this.drivers.driver(`mafold-${run.id}`);
     run.driver = d;
     try {
       await d.start();
@@ -573,9 +682,9 @@ export class ComputerRuns {
         await sleep(GRANT_MS);
         if (run.ended) throw new RunCallError("ended");
         if (cancelled) throw new RunCallError("denied", "your owner didn't turn on the macOS settings this needs");
-        run.driver?.stop();
-        run.driver = null;
-        grants = await grantsOf(await this.driver(run));
+        const d = await this.driver(run);
+        d.renew();
+        grants = await grantsOf(d);
       }
       if (held) {
         draw(grants);
@@ -622,8 +731,6 @@ export class ComputerRuns {
     // While the person has the app, it waits.
     await run.gate.pass();
     if (run.ended) throw new RunCallError("ended");
-    await run.screen?.still(run.busy === 1);
-    if (run.ended) throw new RunCallError("ended");
     if (call.op === "apps") return readApps((await (await this.driver(run)).call("list_apps")).data).map(({ pid: _pid, front: _front, ...a }) => ({ ...a, use: appRule(a.id) }));
     if (call.op === "screen") return this.wantScreen(run, call.on);
     if (call.op === "open") return this.open(run, call.name);
@@ -644,8 +751,10 @@ export class ComputerRuns {
     const windows = await this.windowsOf(run, d, app);
     if (call.op === "windows") return windows.map(({ pid: _pid, z: _z, away: _away, ...w }) => w);
     const win = pickWindow(windows, call.window, app.info.name);
+    // Never worked in where the person has it before them (ops 12-30).
+    if (run.screen?.stuck(win)) throw new RunCallError("refused", `${app.info.name}'s window won't come to your screen, as one in full screen won't: computer.ask("take ${app.info.name} out of full screen"), then go on`);
     if (call.op === "look") return this.look(d, app, win, call.find);
-    if (call.op === "shot") return this.shot(run, d, win, call.name);
+    if (call.op === "shot") return this.shot(run, d, app, win, call.name);
     if (app.rule === "look") throw new RunCallError("refused", `${app.info.name} is only for looking at: what is typed there runs as your owner. Run commands with your own tools`);
     const done = run.turn.then(() => this.act(run, d, app, win, call));
     run.turn = done.catch(() => undefined);
@@ -660,52 +769,75 @@ export class ComputerRuns {
   }
 
   private monitor(n: number): ReturnType<typeof monitor> {
-    return monitor(screen.getAllDisplays(), screen.getPrimaryDisplay().id, n);
+    return monitor(screen.getAllDisplays().filter((d) => !this.screens?.has(d.id)), screen.getPrimaryDisplay().id, n);
   }
 
-  /** The screen the run's apps are worked in on, from its first one. */
+  /** The screen the run's apps are worked in on, from its first one. With none
+   *  to give there is no run: the person's own is never worked on. */
   private async screenOf(run: Run, d: Driver): Promise<void> {
-    if (run.screen || run.want === "here") return;
+    if (run.screen) return;
     if (typeof run.want === "number") {
       const m = this.monitor(run.want);
-      run.screen = m && AgentScreen.onMonitor(m);
+      if (!m) throw new RunCallError("missing", `monitor ${run.want} isn't there any more: leave computer.screen out for a screen of your own`);
+      run.screen = AgentScreen.onMonitor(m);
       return;
     }
-    if (this.desktops) {
+    if (this.screens) {
       try {
-        const on = await this.desktops.lend(() => run.busy === 0);
+        const on = await this.screens.lend();
         if (run.ended) {
-          await on.leave(d);
+          await on.free();
           throw new RunCallError("ended");
         }
-        run.screen = on;
+        run.screen = AgentScreen.lent(on);
         return;
       } catch (err) {
         if (run.ended) throw err;
-        // Desktops macOS shares between screens, or a system without them.
-        log("computer runs: no desktop of its own:", messageOf(err));
+        log("computer runs: no screen of this app's own:", messageOf(err));
       }
     }
     try {
-      run.screen = await AgentScreen.ownOne(d);
+      run.screen = await AgentScreen.ofDriver(d);
       run.keep = setInterval(() => void d.call("agent_display", { action: "list" }).catch(() => undefined), KEEP_MS);
     } catch (err) {
       if (run.ended) throw err;
-      // A macOS that won't make one: the run goes on in the person's windows, as "here".
-      run.want = "here";
       log("computer runs: no screen of its own:", messageOf(err));
-      this.log(run, "(this Mac gave no hidden screen: working in the windows where they are)");
+      throw new RunCallError("failed", "this Mac gave you no screen of your own, and your owner's is never worked on: nothing was touched. Tell them, and try once more later");
     }
   }
 
   /** An app's windows, on the agent's screen where it has one. */
-  private async windowsOf(run: Run, d: Driver, app: OpenApp): Promise<AppWindow[]> {
+  private windowsOf(run: Run, d: Driver, app: OpenApp): Promise<AppWindow[]> {
+    const mine = run.gathering.then(() => this.gather(run, d, app));
+    run.gathering = mine.catch(() => undefined);
+    return mine;
+  }
+
+  private async gather(run: Run, d: Driver, app: OpenApp): Promise<AppWindow[]> {
     const list = async () => readWindows((await d.call("list_windows", { pid: app.pid })).data);
     await run.moving;
     const windows = await list();
     // The person has it: it is on their screen until they hand it back.
-    if (!run.screen || app.stays || run.ended || run.state === "yours") return windows;
-    return (await run.screen.gather(d, windows)) ? list() : windows;
+    if (!run.screen || run.ended || run.state === "yours") return windows;
+    if (!(await run.screen.gather(d, windows))) return windows;
+    await this.stepAside(run, d, app);
+    return list();
+  }
+
+  /** The app just taken may be the one the person is in. Left in front it would
+   *  have their keys: the next of theirs is put in front, before anything is
+   *  pressed. */
+  private stepAside(run: Run, d: Driver, app: OpenApp): Promise<unknown> {
+    const go = this.hitting.then(async () => {
+      if (run.ended) return;
+      const apps = readApps((await d.call("list_apps")).data);
+      if (!apps.some((a) => a.front && a.pid === app.pid)) return;
+      const to = nextFront(apps, readWindows((await d.call("list_windows", { on_screen_only: true })).data), new Set([...this.lent.keys(), app.info.id]));
+      if (!to) return standIn();
+      await d.call("bring_to_front", { pid: to.pid, window_id: to.id });
+    });
+    this.hitting = go.catch(() => undefined);
+    return go.catch((err: unknown) => log("computer runs: the person's next app not put in front:", messageOf(err)));
   }
 
   /** An app is worked in by one run at a time: the next waits until that one
@@ -732,14 +864,13 @@ export class ComputerRuns {
     const rule = appRule(info.id);
     if (rule === "no") throw new RunCallError("refused", `${info.name} is never lent to an agent: ask your owner to do that part, computer.ask(why)`);
     if (!run.apps.has(info.id) && run.apps.size >= MAX_APPS) throw new RunCallError("refused", `a run has ${MAX_APPS} apps at most`);
-    if (!(await this.ask(run.agent, info, rule))) throw new RunCallError("denied", `your owner said no to ${info.name}`);
+    if (!(await this.ask(run, info, rule))) throw new RunCallError("denied", `your owner said no to ${info.name}`);
     if (run.ended) throw new RunCallError("ended");
-    if (rule !== "look") await this.borrow(run, info);
+    await this.borrow(run, info);
     await this.access(run);
     const d = await this.driver(run);
-    const known = run.apps.get(info.id);
-    const stays = known?.stays ?? (rule === "look" || !!info.front);
-    if (!stays) await this.screenOf(run, d);
+    await this.screenOf(run, d);
+    await this.rested(run, d, info.pid);
     let pid = info.pid;
     // One with a window open is worked in as it is. Launching it again asks it to
     // reopen, and some (WeChat) come to the front for that, under the person's keys.
@@ -748,27 +879,59 @@ export class ComputerRuns {
       pid = Number(opened.data.pid) || 0;
       if (pid <= 0) throw new RunCallError("failed", `${info.name} didn't open: ${opened.text.slice(0, 400)}`);
     }
-    const app: OpenApp = { info, rule, pid, seen: null, wrote: null, touched: 0, stays };
+    const app: OpenApp = { info, rule, pid, seen: null, era: 0, wrote: null, touched: 0 };
     run.apps.set(info.id, app);
     run.at = app;
-    // Accessibility is on by now: macOS says nothing of the hands without it.
-    if (!this.o.hands.watch((h) => this.hand(h))) log("computer runs: macOS doesn't say when the person's hands are on an app");
     this.tell(run);
     this.draw();
     const until = Date.now() + WINDOW_MS;
-    while (!(await this.windowsOf(run, d, app)).length && Date.now() < until && !run.ended) await sleep(run.screen ? 50 : 250);
+    while (!(await this.windowsOf(run, d, app)).length && Date.now() < until && !run.ended) await sleep(50);
+    if (run.screen?.display === null) run.sweep ??= setInterval(() => void this.sweepUp(run, d), SWEEP_MS);
     return { id: info.id, name: info.name };
+  }
+
+  /** An app the person is in isn't taken from under their hands: it goes once
+   *  they have been off it a while, or are in another. */
+  private async rested(run: Run, d: Driver, pid: number): Promise<void> {
+    // Accessibility is on by now: macOS says nothing of the hands without it.
+    if (!this.o.hands.watch((h) => this.hand(h))) log("computer runs: macOS doesn't say when the person's hands are on an app");
+    const since = Date.now();
+    for (let said = false; ; said = true) {
+      if (run.ended) throw new RunCallError("ended");
+      const front = readApps((await d.call("list_apps")).data).find((a) => a.front);
+      if (!front || front.pid !== pid) return;
+      if (powerMonitor.getSystemIdleTime() * 1000 >= REST_MS || Date.now() - Math.max(since, this.touches.get(pid) ?? 0) >= REST_MS) return;
+      if (!said) this.log(run, `(your owner is in ${front.name} now: waiting for them to rest)`);
+      await sleep(LENT_MS);
+    }
+  }
+
+  private sweeping = new Set<Run>();
+  /** Windows a run's apps opened since, off the person's screen: one may come
+   *  long after the press that asked for it. */
+  private async sweepUp(run: Run, d: Driver): Promise<void> {
+    if (this.sweeping.has(run) || run.state !== "working") return;
+    this.sweeping.add(run);
+    try {
+      for (const app of run.apps.values()) if (!run.ended && run.state === "working") await this.windowsOf(run, d, app);
+    } catch {
+      // The app went, or the run did.
+    } finally {
+      this.sweeping.delete(run);
+    }
   }
 
   private async look(d: Driver, app: OpenApp, win: AppWindow, find?: string): Promise<unknown> {
     const a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: true, screenshot_format: "jpeg", tree_format: "both", max_elements: MAX_ITEMS, ...(find ? { query: find } : null) });
     const { look, refs } = readLook(a.data, win.title);
     app.seen = { window: win.id, refs };
+    app.era = d.era;
     return { window: win.id, ...look };
   }
 
-  private async shot(run: Run, d: Driver, win: AppWindow, called: string): Promise<unknown> {
+  private async shot(run: Run, d: Driver, app: OpenApp, win: AppWindow, called: string): Promise<unknown> {
     const pic = await this.sight(d, win);
+    app.era = d.era;
     run.shots += 1;
     const name = called || `shot-${run.shots}`;
     run.client.send({ ev: "shot", run: run.id, name, jpeg: pic.jpeg.toString("base64") });
@@ -812,20 +975,26 @@ export class ComputerRuns {
   /** The window's picture: the driver's, or macOS's own where the driver has
    *  none (a window on another desktop, a part of it past the screen's edge). */
   private async sight(d: Driver, win: AppWindow, session?: string): Promise<Taken> {
+    for (const until = Date.now() + PICTURE_MS; ; await sleep(200)) {
+      const [pic, why] = await this.sightNow(d, win, session);
+      if (pic) return pic;
+      if (Date.now() > until) throw why;
+    }
+  }
+
+  private async sightNow(d: Driver, win: AppWindow, session?: string): Promise<[Taken | null, unknown]> {
     let why: unknown;
     try {
       const a = await d.call("get_window_state", { pid: win.pid, window_id: win.id, include_screenshot: true, include_accessibility_tree: false, screenshot_format: "jpeg" }, session ? { session } : {});
       const [w, h] = [Number(a.data.screenshot_width) || 0, Number(a.data.screenshot_height) || 0];
-      if (a.picture && w && h) return { jpeg: Buffer.from(a.picture, "base64"), w, h };
+      if (a.picture && w && h) return [{ jpeg: Buffer.from(a.picture, "base64"), w, h }, null];
       why = new RunCallError("failed", `no picture of the window: ${a.text.slice(0, 400) || "the driver gave none"}`);
     } catch (err) {
       // Gone, or the run ended: nothing to take a picture of.
       if (!(err instanceof RunCallError) || err.code !== "failed") throw err;
       why = err;
     }
-    const own = await this.o.hands.picture(win.id, PICTURE_SIDE).catch(() => null);
-    if (!own) throw why;
-    return own;
+    return [await this.o.hands.picture(win.id, PICTURE_SIDE).catch(() => null), why];
   }
 
   /** What the person is asked before this, if anything is: what the thing is
@@ -894,6 +1063,7 @@ export class ComputerRuns {
   private async act(run: Run, d: Driver, app: OpenApp, win: AppWindow, call: Act): Promise<unknown> {
     const at = call.op === "click" || call.op === "fill" ? call.target : call.at;
     const named = at ? await this.aim(d, app, win, at) : {};
+    const era = d.era;
     // A token carries its window; a point and the keyboard need it said.
     const on = { pid: win.pid, window_id: win.id, ...named, ...(call.front ? { delivery_mode: "foreground" } : null) };
     const types = call.op === "type" || (call.op === "key" && (!call.keys.some((k) => k === "cmd" || k === "ctrl") || call.keys.at(-1) === "v"));
@@ -906,8 +1076,15 @@ export class ComputerRuns {
     // Taken over and handed back meanwhile: to the agent's screen again.
     await this.windowsOf(run, d, app);
     if (run.ended) throw new RunCallError("ended");
-    const step = this.hitting.then(() => {
+    const step = this.hitting.then(async () => {
       if (run.ended) throw new RunCallError("ended");
+      if ("element_token" in named && d.era !== era) throw new RunCallError("missing", "what was looked at is out of date, and nothing was pressed: app.look() again");
+      // A new driver has no picture to place the point in: the same one again.
+      if ("x" in named && app.era && d.era !== app.era) {
+        await this.sight(d, win);
+        app.era = d.era;
+        if (run.ended) throw new RunCallError("ended");
+      }
       run.front = !!call.front;
       return this.step(d, win, on, named, call);
     });

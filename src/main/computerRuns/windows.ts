@@ -3,7 +3,7 @@
 // desktop, never taking the keyboard from the app the person is in; and the
 // panel for the two macOS settings.
 
-import { BrowserWindow, screen, type BrowserWindowConstructorOptions } from "electron";
+import { app, BrowserWindow, screen, type BrowserWindowConstructorOptions } from "electron";
 
 import { log } from "../log";
 import { ACCESS_SIZE, accessPage, BAR_HEIGHT, BAR_MARGIN, BAR_MAX, barPage, carePage, readComputerAct, type AccessState, type BarState, type CareState, type ComputerAct } from "./pages";
@@ -29,6 +29,17 @@ function ownWindow(o: BrowserWindowConstructorOptions, act: (a: ComputerAct) => 
   });
   c.setWindowOpenHandler(() => ({ action: "deny" }));
   return win;
+}
+
+/** Mafold in front on the person's desktop, in a window nobody sees: when an
+ *  agent takes the app they are in and they have no other open, something has to
+ *  be, or their keys go to that one.
+ *  Gone once they are in another. */
+export function standIn(): void {
+  const win = new BrowserWindow({ width: 1, height: 1, x: 0, y: 0, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, skipTaskbar: true, webPreferences: { sandbox: true } });
+  win.once("blur", () => !win.isDestroyed() && win.destroy());
+  win.show();
+  app.focus({ steal: true });
 }
 
 /** One document after another in one window, the last one winning. */
@@ -135,7 +146,8 @@ export class AccessPanel {
         return win;
       },
       (win) => {
-        if (!win.isVisible()) win.show();
+        // Over the app the person is in, whose keys stay theirs.
+        if (!win.isVisible()) win.showInactive();
       },
     );
   }

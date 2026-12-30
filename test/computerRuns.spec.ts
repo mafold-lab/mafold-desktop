@@ -4,7 +4,7 @@
 // one's answers — and the bar's and the panel's documents. A whole run in a
 // real shell is e2e/computerRuns.spec.ts.
 
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -14,9 +14,9 @@ vi.mock("../src/main/log", () => ({ log: () => {} }));
 
 import { readOutcome, syntaxError } from "../src/main/browserRuns/plan";
 import { careOfKeys, careOfName, careOfPress, middleOf, thingAt, typesReturn } from "../src/main/computerRuns/care";
-import { Driver } from "../src/main/computerRuns/driver";
+import { Drivers } from "../src/main/computerRuns/driver";
 import { accessPage, barPage, carePage, readComputerAct, type BarState, type CareState } from "../src/main/computerRuns/pages";
-import { appRule, byWords, computerCallHelp, computerNamesToo, pickApp, hasWindow, pickWindow, readAnswer, readApps, readComputerCall, readDone, readKeys, readLook, readWindows, wrapComputerProgram } from "../src/main/computerRuns/plan";
+import { appRule, byWords, computerCallHelp, computerNamesToo, pickApp, hasWindow, nextFront, pickWindow, readAnswer, readApps, readComputerCall, readDone, readKeys, readLook, readWindows, wrapComputerProgram } from "../src/main/computerRuns/plan";
 import { AgentScreen, fitIn, isIn, monitor } from "../src/main/computerRuns/screens";
 import { readRunFace } from "../src/main/validate";
 
@@ -54,6 +54,7 @@ describe("the agent's screen", () => {
   const driver = (fails = false) => {
     const calls: Array<Record<string, unknown>> = [];
     return { calls, call: async (name: string, a: Record<string, unknown> = {}) => {
+      if (name === "list_windows") throw new Error("they are where they were");
       calls.push({ name, ...a });
       if (fails && name === "set_window_frame") throw new Error("no");
       return { text: "", picture: null, data: name === "agent_display" ? { display_id: 9, x: 1512, y: 0, width: 1920, height: 1200 } : {} };
@@ -73,7 +74,7 @@ describe("the agent's screen", () => {
   });
   it("takes the windows somebody could see, once, and puts each back", async () => {
     const d = driver();
-    const s = await AgentScreen.ownOne(d);
+    const s = await AgentScreen.ofDriver(d);
     expect(d.calls[0]).toMatchObject({ name: "Mafold", action: "create" });
     expect(await s.gather(d, [win(1, 10), win(2, 20, { shown: false }), win(3, 1600), win(4, 30, { shown: false, away: true })])).toBe(true);
     expect(await s.gather(d, [win(1, 1552), win(4, 1552)])).toBe(false);
@@ -83,8 +84,13 @@ describe("the agent's screen", () => {
   });
   it("lets be a window that won't go, or won't stay", async () => {
     const no = driver(true);
-    const s = await AgentScreen.ownOne(no);
+    const s = await AgentScreen.ofDriver(no);
+    expect(s.stuck(win(1, 10))).toBe(false);
     for (let i = 0; i < 5; i++) expect(await s.gather(no, [win(1, 10)])).toBe(false);
+    // On another desktop of theirs nobody sees it.
+    expect([s.stuck(win(1, 10)), s.stuck(win(1, 10, { shown: false, away: true })), s.stuck(win(1, 1552))]).toEqual([true, false, false]);
+    s.again();
+    expect(s.stuck(win(1, 10))).toBe(false);
     expect(no.calls.filter((c) => c.name === "set_window_frame")).toHaveLength(1);
     const d = driver();
     for (let i = 0; i < 5; i++) await s.gather(d, [win(2, 10)]);
@@ -92,11 +98,23 @@ describe("the agent's screen", () => {
   });
 });
 
+describe("who is in front once the person's app is taken", () => {
+  const apps = [app("WeChat", "com.tencent.xinWeChat", true, 1), app("Notes", "com.apple.Notes", true, 2), app("Cua", "com.trycua.driver", true, 3), app("Chrome", "com.google.Chrome", true, 4)];
+  const win = (id: number, pid: number, more = {}) => ({ id, pid, title: "", x: 0, y: 40, w: 400, h: 300, shown: true, away: false, z: 9 - id, ...more });
+  const lent = new Set(["com.tencent.xinWeChat", "com.apple.Notes"]);
+  it("is the next window of theirs, never one an agent has or the driver's", () => {
+    expect(nextFront(apps, [win(1, 1), win(2, 2), win(3, 3), win(4, 99), win(5, 4, { h: 30 }), win(6, 4)], lent)).toMatchObject({ pid: 4, id: 6 });
+  });
+  it("is none with nothing else on their screen", () => {
+    expect(nextFront(apps, [win(1, 1), win(6, 4, { away: true }), win(7, 4, { shown: false })], lent)).toBeNull();
+  });
+});
+
 describe("the program's calls", () => {
   const call = (o: unknown) => readComputerCall(JSON.stringify(o));
   it("reads each", () => {
-    for (const on of ["hidden", "here", 2]) expect(call({ op: "screen", on })).toEqual({ op: "screen", on });
-    for (const on of [1, "2", null, 2.5]) expect(call({ op: "screen", on })).toBeNull();
+    for (const on of ["hidden", 2]) expect(call({ op: "screen", on })).toEqual({ op: "screen", on });
+    for (const on of [1, "2", null, 2.5, "here"]) expect(call({ op: "screen", on })).toBeNull();
     expect(call({ op: "open", name: " Notes " })).toEqual({ op: "open", name: "Notes" });
     expect(call({ op: "click", app: "a.a", target: "e12" })).toEqual({ op: "click", app: "a.a", target: { ref: "e12" }, count: 1, button: "left" });
     expect(call({ op: "click", app: "a.a", target: { x: 10.4, y: 2 }, count: 2, button: "right", front: true, window: 7 })).toEqual({ op: "click", app: "a.a", window: 7, front: true, target: { x: 10, y: 2 }, count: 2, button: "right" });
@@ -231,9 +249,12 @@ describe("the program", () => {
 describe.skipIf(process.platform === "win32")("the driver's process", () => {
   const start = async () => {
     const home = mkdtempSync(join(tmpdir(), "cu-home-"));
-    const d = new Driver({ exe: join(__dirname, "../e2e/fake-cua.cjs"), home, session: "mafold-1" });
+    const lost = vi.fn();
+    const all = new Drivers(join(__dirname, "../e2e/fake-cua.cjs"), home, lost);
+    const d = all.driver("mafold-1");
     await d.start();
-    return { d, calls: () => readFileSync(join(home, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>) };
+    const programs = () => readFileSync(join(home, "programs.txt"), "utf8").trim().split("\n").map(Number);
+    return { d, all, home, lost, programs, calls: () => readFileSync(join(home, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>) };
   };
   it("asks under its run's name, and is gone when stopped", async () => {
     const { d, calls } = await start();
@@ -245,11 +266,72 @@ describe.skipIf(process.platform === "win32")("the driver's process", () => {
     d.stop();
     await expect(d.call("list_windows")).rejects.toMatchObject({ code: "ended" });
   });
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  it("is one program for all runs, each a session of it, and goes with the last", async () => {
+    const { d, all, lost, programs, calls } = await start();
+    const two = all.driver("mafold-2");
+    await Promise.all([two.start(), d.call("list_apps")]);
+    await two.call("list_windows", { pid: 4545 });
+    expect(programs()).toHaveLength(1);
+    d.stop();
+    await vi.waitFor(() => expect(calls().at(-1)).toEqual({ name: "end_session", session: "mafold-1" }));
+    expect((await two.call("list_apps")).data.apps).toBeTruthy();
+    expect(programs()).toHaveLength(1);
+    expect(lost).not.toHaveBeenCalled();
+    two.stop();
+    await vi.waitFor(() => expect(alive(programs()[0])).toBe(false));
+  });
+  it("two that start together have the same one", async () => {
+    const home = mkdtempSync(join(tmpdir(), "cu-home-"));
+    const all = new Drivers(join(__dirname, "../e2e/fake-cua.cjs"), home, () => {});
+    const both = [all.driver("a"), all.driver("b")];
+    await Promise.all(both.map((x) => x.start()));
+    expect(readFileSync(join(home, "programs.txt"), "utf8").trim().split("\n")).toHaveLength(1);
+    for (const x of both) x.stop();
+  });
+  it("one stopped in the middle of a press takes the program with it; what the other asked is asked again", async () => {
+    const { d, all, home, lost, programs, calls } = await start();
+    const two = all.driver("mafold-2");
+    await two.start();
+    const { era } = two;
+    for (const f of ["slow-click-77", "slow-list_windows-4545"]) writeFileSync(join(home, f), "");
+    const press = d.call("click", { pid: 4242, window_id: 77 });
+    const asked = two.call("list_windows", { pid: 4545 });
+    await vi.waitFor(() => expect(calls().map((c) => c.name).sort()).toEqual(["click", "list_windows"]));
+    rmSync(join(home, "slow-list_windows-4545"));
+    d.stop();
+    await expect(press).rejects.toMatchObject({ code: "ended" });
+    expect((await asked).data.windows).toHaveLength(2);
+    expect(programs()).toHaveLength(2);
+    expect(alive(programs()[0])).toBe(false);
+    expect(lost).toHaveBeenCalledTimes(1);
+    expect(two.era).toBe(era + 1);
+    expect(calls().filter((c) => c.name === "click")).toHaveLength(1);
+    two.stop();
+  });
+  it("a press under way when the program breaks isn't done again", async () => {
+    const { d, home, programs, calls } = await start();
+    writeFileSync(join(home, "slow-click-77"), "");
+    const press = d.call("click", { pid: 4242, window_id: 77 });
+    await vi.waitFor(() => expect(calls()).toHaveLength(1));
+    process.kill(programs()[0], "SIGKILL");
+    await expect(press).rejects.toThrow(/the driver went/);
+    expect((await d.call("list_apps")).data.apps).toBeTruthy();
+    expect(calls().filter((c) => c.name === "click")).toHaveLength(1);
+    d.stop();
+  });
   it("says so when it can't start", async () => {
     const exe = join(mkdtempSync(join(tmpdir(), "cu-")), "bad");
     writeFileSync(exe, "#!/bin/sh\nexit 3\n", { mode: 0o755 });
-    await expect(new Driver({ exe, home: mkdtempSync(join(tmpdir(), "cu-")), session: "s" }).start()).rejects.toThrow(/didn't start: it ended \(3\)/);
-    await expect(new Driver({ exe: "/nowhere/cua", home: mkdtempSync(join(tmpdir(), "cu-")), session: "s" }).start()).rejects.toThrow(/didn't start/);
+    const one = (path: string) => new Drivers(path, mkdtempSync(join(tmpdir(), "cu-")), () => {}).driver("s");
+    await expect(one(exe).start()).rejects.toThrow(/didn't start: it ended \(3\)/);
+    await expect(one("/nowhere/cua").start()).rejects.toThrow(/didn't start/);
   });
 });
 
@@ -297,7 +379,9 @@ describe("the bar and the panel", () => {
   const bar: BarState = { name: "claude-code", bold: "claude-code", image: "", accent: "", onAccent: "", who: "agent", words: "claude-code in WeChat", take: "Take over", hand: "Hand back", stop: "Stop" };
   it("draws who works where, and nothing a name could add", () => {
     expect(doc(barPage(bar))).toMatch(/<b>claude-code<\/b> in WeChat.*mafold-cu:take.*mafold-cu:stop/s);
-    expect(doc(barPage({ ...bar, who: "you" }))).toContain("mafold-cu:hand");
+    expect(doc(barPage({ ...bar, who: "you" }))).toMatch(/^(?!.*mafold-cu:take).*mafold-cu:hand/s);
+    expect(doc(barPage({ ...bar, who: "asked" }))).toMatch(/mafold-cu:take.*mafold-cu:hand/s);
+    expect(doc(barPage({ ...bar, who: "asked", take: "" }))).not.toContain("mafold-cu:take");
     const evil = doc(barPage({ ...bar, name: "<img src=x>", bold: "<img src=x>", words: "<img src=x> in A", image: 'https://a/"><script>', accent: "red;}" }));
     expect(evil).not.toMatch(/<img src=x>|<script>|red;\}/);
     expect(doc(barPage({ ...bar, image: "http://a/b.png" }))).not.toContain("<img");

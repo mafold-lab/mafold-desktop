@@ -2,13 +2,16 @@
 // native code (native/hands.m). An older binary running this JavaScript
 // (`desktop.js@`) has none of it, and then lends no apps at all (index.ts).
 
+import { systemPreferences } from "electron";
+
 import { log } from "../log";
 import { nativePath } from "../paths";
 
 /** The person did this in that process: nothing of what they typed, but
- *  whether it was Escape. The driver's own presses are never here. */
+ *  whether it was Escape. The driver's own presses are never here. "front":
+ *  another app came to the front, by whoever's doing (pid 0). */
 export interface Hand {
-  kind: "press" | "scroll" | "key";
+  kind: "press" | "scroll" | "key" | "front";
   pid: number;
   esc: boolean;
 }
@@ -37,6 +40,14 @@ interface Native {
   picture?(window: number, side: number): Promise<Taken | null>;
 }
 
+let fronts: number | null = null;
+/** macOS says each time an app comes to the front. */
+export function watchFronts(on: (() => void) | null): void {
+  if (process.platform !== "darwin") return;
+  if (fronts !== null) systemPreferences.unsubscribeWorkspaceNotification(fronts);
+  fronts = on && systemPreferences.subscribeWorkspaceNotification("NSWorkspaceDidActivateApplicationNotification", on);
+}
+
 /** `test`: a stand-in's path, for the suite. */
 export function loadHands(test?: string): Hands | null {
   const m = { exports: {} as Native };
@@ -52,7 +63,10 @@ export function loadHands(test?: string): Hands | null {
   }
   const n = m.exports;
   return {
-    watch: (on) => n.watch(on && ((kind, pid, esc) => on({ kind, pid, esc }))),
+    watch: (on) => {
+      watchFronts(on && (() => on({ kind: "front", pid: 0, esc: false })));
+      return n.watch(on && ((kind, pid, esc) => on({ kind, pid, esc })));
+    },
     read: (jpeg, x, y) => n.read(jpeg, x, y),
     picture: async (window, side) => (await n.picture?.(window, side)) ?? null,
   };

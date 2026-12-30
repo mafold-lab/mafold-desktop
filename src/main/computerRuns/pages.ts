@@ -37,7 +37,8 @@ export interface BarState {
   accent: string;
   onAccent: string;
   /** Who has the app now: the agent; the person, who took it; or the person,
-   *  whom the agent asked. */
+   *  whom the agent asked. `take` there is for an app they can't see: "" for
+   *  one they can. */
   who: "agent" | "you" | "asked";
   /** The whole line, and what of it is bold. */
   words: string;
@@ -58,7 +59,8 @@ const bold = (words: string, name: string): string => {
  *  back and Stop. */
 export function barPage(s: BarState): string {
   const face = /^https:\/\//.test(s.image) ? `<img src="${esc(s.image)}" alt="" draggable="false">` : `<i>${esc([...s.name][0]?.toUpperCase() ?? "")}</i>`;
-  const act = s.who === "agent" ? `<a class="bt" role="button" href="${SCHEME}take">${esc(s.take)}</a>` : `<a class="bt p" role="button" href="${SCHEME}hand">${esc(s.hand)}</a>`;
+  const take = s.take && s.who !== "you" ? `<a class="bt" role="button" href="${SCHEME}take">${esc(s.take)}</a>` : "";
+  const act = take + (s.who === "agent" ? "" : `<a class="bt p" role="button" href="${SCHEME}hand">${esc(s.hand)}</a>`);
   return page(
     s.words,
     `:root{--ac:${colour(s.accent, "#2ea06b")};--on:${colour(s.onAccent, "#ffffff")}}
@@ -76,13 +78,16 @@ html,body{overflow:hidden}body{padding:${BAR_MARGIN}px;width:max-content;max-wid
   );
 }
 
-/** The question before a press that sends, pays or deletes. */
+/** The question before a press that sends, pays or deletes; or before an app is
+ *  lent at all. */
 export interface CareState {
   name: string;
   image: string;
   accent: string;
   onAccent: string;
   title: string;
+  /** What a yes gives, where an app itself is asked for: nothing else then. */
+  about?: string;
   /** The app, and the window in it. */
   where: string;
   /** What was written, or what is pressed. */
@@ -116,11 +121,12 @@ html,body{overflow:hidden}body{padding:${BAR_MARGIN}px;width:${CARE_WIDTH + 2 * 
 #h img,#h i{width:22px;height:22px;flex:none;border-radius:50%;object-fit:cover;display:grid;place-items:center;background:var(--ac);color:var(--on);font:600 12px/1 -apple-system,system-ui,sans-serif}
 #q{margin:10px 0;padding:8px 10px;border-radius:10px;background:var(--fill)}#q small{display:block;font-size:12px;color:var(--mt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #q p{margin:0;max-height:90px;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+#t{margin:8px 0 12px;color:var(--mt);font-size:12px;line-height:17px}
 #p{position:relative;margin-top:8px;border-radius:7px;overflow:hidden;line-height:0;box-shadow:0 0 0 .5px var(--line)}#p img{width:100%;display:block}
 #p u{position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;border:2.5px solid var(--ac);box-shadow:0 0 0 2px #fff,inset 0 0 0 1.5px #fff}
 #a{display:flex;flex-wrap:wrap;gap:8px}.bt{flex:1 1 auto;min-width:110px;height:32px;line-height:32px;padding:0 12px;border-radius:16px;text-align:center;background:var(--fill);font-weight:500;white-space:nowrap}
 .bt.p{background:var(--ac);color:var(--on);font-weight:600}.bt:hover{filter:brightness(.93)}.bt.w{flex-basis:100%}`,
-    `<div id="b" role="dialog" aria-label="${esc(s.title)}"><div id="h">${face}<span>${esc(s.title)}</span></div><div id="q"><small>${esc(s.where)}</small>${s.what ? `<p>${esc(s.what)}</p>` : ""}${pic}</div><div id="a"><a class="bt" role="button" href="${SCHEME}no">${esc(s.no)}</a><a class="bt p" role="button" href="${SCHEME}yes">${esc(s.yes)}</a>${s.always ? `<a class="bt w" role="button" href="${SCHEME}always">${esc(s.always)}</a>` : ""}</div></div>`,
+    `<div id="b" role="dialog" aria-label="${esc(s.title)}"><div id="h">${face}<span>${esc(s.title)}</span></div>${s.about ? `<p id="t">${esc(s.about)}</p>` : `<div id="q"><small>${esc(s.where)}</small>${s.what ? `<p>${esc(s.what)}</p>` : ""}${pic}</div>`}<div id="a"><a class="bt" role="button" href="${SCHEME}no">${esc(s.no)}</a><a class="bt p" role="button" href="${SCHEME}yes">${esc(s.yes)}</a>${s.always ? `<a class="bt w" role="button" href="${SCHEME}always">${esc(s.always)}</a>` : ""}</div></div>`,
   );
 }
 
